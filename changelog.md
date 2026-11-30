@@ -1,3 +1,18 @@
+## 20261216
+- **浮层去掉重复标题** —— `scripts/webui/upstream-manage.html` 增加 iframe 检测：
+  - `if(window.self!==window.top){document.documentElement.classList.add('embedded')}`
+  - `html.embedded .topbar,html.embedded #path{display:none}`
+  - 效果：被「管理上游服务器」浮层以 iframe 加载时只保留浮层自己顶部的「← 返回 上游服务器管理」，页面内那套「< 返回 + 标题 + 文件：…」不再重复；直接访问 6081 时仍保留完整头部
+  - 两处同款：`scripts/webui/upstream-manage.html`、`scripts/webui/index.html`、`smartdns/usr/share/smartdns/wwwroot/upstream-manage.html`，均 34,265B / md5 `37070e071c34bf47e27628f5f1068538`
+- **目录与设备逐文件对齐**（342 个程序/资源文件比对：223 字节级一致、113 仅行尾符差异、4 处真差异全部消掉）
+  - `scripts/iptables.sh`：设备上还是含 MITM 分流的旧版 67,681B，换成去 MITM 版 61,917B / md5 `3f03fa8955be9a4290e1dfe096581758`（`8899`、`aghmitm`、`mitm_*` 命中 0）
+  - `scripts/webui/cgi-bin/privacy`：设备上还是 19,610B 旧版，换成 17,976B / md5 `558c3b76250173e2c51fa47807497193`（三层保护版：原子写 + 8 键白名单 + 变化计数 + 500ms 时间锁）
+  - `smartdns/usr/share/smartdns/wwwroot/upstream-manage.html`：6080 静态目录缺这份（浮层 iframe 就从这里取），补上 34,265B
+  - 删 `scripts/webui/cgi-bin/scripts`（设备上已无，白名单外遗留）
+  - `bin/AdGuardHome` 仓库内旧 27,132,064B 换成 23,396,512B / md5 `1a3678ed12d36ef3c15c71e52acfcc10`；`service.sh` 换成 57,325B / md5 `70e3a3da2d3700f754cf3c212918b1cb`
+- **设备侧清理**：删掉残留的 MITM 二进制 `bin/aghmitm`（15,860,006B，`mitm_on` 不存在故从未启动，8899 无任何 iptables 规则），备份在 `/data/local/tmp/oppo_bak15/`
+- **保留运行态配置不动**：`scripts/config.prop`（设备 `redir_port=50782` 实际运行值）、`smartdns/etc/smartdns/*.conf`（界面里改过的上游/规则）不覆盖，仓库保持默认值
+
 ## 20261215
 - **修复：按钮跑到别的页面** —— `dashboard/upstream-servers.html` 注入脚本加路径门禁 `onUpPage()`（`location.pathname` 含 `upstream-servers`），仪表盘/日志/设置页主动移除残留按钮，不再靠 `position:fixed` 兜底乱飘
   - 补 `window.addEventListener('popstate', mount)` + `setInterval(mount, 900)` + `MutationObserver` 三重兜底，SPA 路由切换后仍能自愈

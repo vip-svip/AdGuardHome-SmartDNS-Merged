@@ -4,4 +4,5 @@ version=20261215
 versionCode=2026121501
 updateJson=https://raw.githubusercontent.com/vip-svip/AdGuardHome-SmartDNS-Merged/main/update.json
 author=vip-svip
-description=AGH 面板 http://127.0.0.1:40251 账号 root 密码 root | SmartDNS 面板 http://127.0.0.1:6080 账号 root 密码 root | 上游服务器管理内置于 SmartDNS 上游服务器页（标题行「管理上游服务器」按钮，同源浮层，仅该页可见）
+description=AdGuardHome + SmartDNS 合并模块。隐私页三层保护版 CGI（原子写 + 8 键白名单 + 变化计数 + 500ms 时间锁），service.sh 自愈白名单只保留 apps/upstream/privacy，已移除证书 / 脚本 / MITM 三套页面与系统 CA 安装。
+
