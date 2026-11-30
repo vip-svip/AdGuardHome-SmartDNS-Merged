@@ -35,8 +35,16 @@
   function hasSide(){
     return !!document.querySelector('[class*="MuiDrawer"], nav');
   }
+  function onUpPage(){
+    return location.pathname.indexOf('upstream-servers') >= 0;
+  }
   function mount(){
-    if (document.getElementById('agh-upm-btn')) return;
+    var old = document.getElementById('agh-upm-btn');
+    if (!onUpPage()) {
+      if (old && old.parentNode) old.parentNode.removeChild(old);
+      return;
+    }
+    if (old) return;
     if (!hasSide()) return;
     var b = document.createElement('button');
     b.id = 'agh-upm-btn';
@@ -79,6 +87,8 @@
   } else {
     mount();
   }
+  window.addEventListener('popstate', mount);
+  setInterval(mount, 900);
   new MutationObserver(mount).observe(document.body, { childList: true, subtree: true });
 })();
 </script></body></html>

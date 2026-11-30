@@ -1,3 +1,10 @@
+## 20261215
+- **修复：按钮跑到别的页面** —— `dashboard/upstream-servers.html` 注入脚本加路径门禁 `onUpPage()`（`location.pathname` 含 `upstream-servers`），仪表盘/日志/设置页主动移除残留按钮，不再靠 `position:fixed` 兜底乱飘
+  - 补 `window.addEventListener('popstate', mount)` + `setInterval(mount, 900)` + `MutationObserver` 三重兜底，SPA 路由切换后仍能自愈
+  - `dashboard/upstream-servers.html` 46,448B / md5 `2353247ccdb3b021d792b11e0c9ba153`（取代 20261214 的 46,157B / `c7ac5ded586000a30b625025cc9e5012`）
+- **实测（OPPO PJD110 / 1800x2400）**：上游服务器页标题「上游服务器」右侧蓝色「管理上游服务器」胶囊，点击后全屏浮层弹出（手动添加 / 一键添加 / 当前生效上游 8 条 / 加密上游 DoH-DoH3-DoT-DoQ-DNSCrypt / 重启 SmartDNS 生效 / 清空缓存），仪表盘页无按钮
+- 侧栏复核：AdGuardHome 侧栏 = 仪表盘/设置/过滤器/查询日志/隐私/SmartDNS，无「上游服务器」；SmartDNS 侧栏 = 仪表盘/查询日志/上游服务器/客户端/日志/设置/AdGuard Home，无 Upstream Manage
+
 ## 20261214
 - **AdGuardHome 侧栏：删掉「上游服务器」入口**
   - `src/client_v2/src/common/ui/Menu/Menu.tsx` 移除 `smartdns_upstream` 的 `<div><a href="http://127.0.0.1:6081/upstream-manage.html">`，保留 `smartdns_ui`（→ 6080）

@@ -1,6 +1,6 @@
 {
-  "version": "20261214",
-  "versionCode": 2026121401,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261214/AdGuardHome-SmartDNS-Merged-20261214.zip",
-  "changelog": "[20261214] AdGuardHome 侧栏删掉「上游服务器」入口，只剩 仪表盘/设置/过滤器/查询日志/隐私/SmartDNS；SmartDNS 侧栏删掉独立整页的 Upstream Manage 项，上游服务器管理改为内嵌：上游服务器页标题行带「管理上游服务器」胶囊按钮，点开是同源全屏浮层（/upstream-manage.html iframe + 顶部「← 返回」），不再整页跳走。新 bin 由 src 全量重编译，字符串核查 upstream-manage/smartdns_upstream/smartdns_upstream_manage 均为 0。"
+  "version": "20261215",
+  "versionCode": 2026121501,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261215/AdGuardHome-SmartDNS-Merged-20261215.zip",
+  "changelog": "[20261215] 修复「管理上游服务器」按钮错误出现在仪表盘页：注入脚本加路径门禁 onUpPage()，只在 /dashboard/upstream-servers 挂按钮，其余页面主动移除；补 popstate + 900ms 轮询兜底。AdGuardHome 侧栏无「上游服务器」，SmartDNS 侧栏无独立 Upstream Manage，上游管理为上游服务器页内同源浮层。"
 }
