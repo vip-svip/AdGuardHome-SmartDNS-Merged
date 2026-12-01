@@ -103,21 +103,81 @@ if (Test-Path -LiteralPath $sdExe) {
         Warn "没找到 $webSrc，6080 打开会是 404"
     }
 
-    # 面板账号：默认 root/root，已存在就不覆盖
+    # 主配置：逐条对齐安卓侧 smartdns.conf 的应答/缓存策略
+    # 已存在就不覆盖（用户可能在面板里改过）
     $conf = Join-Path $sdDst 'smartdns.conf'
     if (-not (Test-Path -LiteralPath $conf)) {
         @(
+            '# SmartDNS 主配置（Windows 版）'
+            '# 与安卓 /etc/smartdns/smartdns.conf 逐项对齐'
+            'bind 127.0.0.1:6053'
+            'conf-file ./servers.conf'
+            ''
+            '# 应答策略'
+            'response-mode fastest-ip'
+            'speed-check-mode tcp:443'
+            'max-reply-ip-num 8'
+            ''
+            '# 缓存'
+            'cache-size -1'
+            'cache-mem-size 48m'
+            ''
+            '# TTL'
+            'rr-ttl-min 30'
+            'rr-ttl-max 86400'
+            'rr-ttl-reply-max 300'
+            ''
+            '# AAAA / 双栈'
+            'force-AAAA-SOA yes'
+            'dualstack-ip-selection no'
+            ''
+            '# 面板'
             'smartdns-ui.user=root'
             'smartdns-ui.password=root'
             'smartdns-log.level=info'
         ) | Set-Content -LiteralPath $conf -Encoding UTF8
     }
-    # 上游：指向 dnsjson 的 6055
+
+    # 上游：加密优先，明文兜底。
+    # 明文 53 是本机唯一能被投毒/劫持到的地方，所以排到最后；
+    # DoH 主机在程序内已钉死 IP，不依赖明文解析自己。
     $srv = Join-Path $sdDst 'servers.conf'
     if (-not (Test-Path -LiteralPath $srv)) {
-        'server 127.0.0.1:6055' | Set-Content -LiteralPath $srv -Encoding UTF8
+        @(
+            '# 上游服务器，一行一个：server <ip:port> / server <ip> / server https://host/dns-query / server tls://host'
+            '# 加密上游优先；明文只在加密全部失败时兜底',
+            'server https://doh.pub/dns-query'
+            'server https://dns.alidns.com/dns-query'
+            'server 223.5.5.5'
+        ) | Set-Content -LiteralPath $srv -Encoding UTF8
     }
-    Ok 'SmartDNS 就位（DNS :6053 / Web :6080 / root:root）'
+
+    # 直连可达映射表（隐私页「直连可达」开关读它）
+    $reachSrc = Join-Path $Src 'reach.map'
+    $reachDst = Join-Path $sdDst 'reach.map'
+    if ((Test-Path -LiteralPath $reachSrc) -and -not (Test-Path -LiteralPath $reachDst)) {
+        Copy-Item -LiteralPath $reachSrc -Destination $reachDst -Force
+        Ok 'reach.map 已就位'
+    }
+
+    # 隐私开关默认值：前 8 个按安卓出厂打开，fuzz / reach 默认关
+    $priv = Join-Path $sdDst 'privacy.conf'
+    if (-not (Test-Path -LiteralPath $priv)) {
+        @(
+            '# 由 smartdns (Windows 版) 维护；一个开关一行'
+            'dns=1'
+            'vpn=1'
+            'ip=1'
+            'ntp=1'
+            'dhcp=1'
+            'smb=1'
+            'tcp=1'
+            'snmp=1'
+            'fuzz=0'
+            'reach=0'
+        ) | Set-Content -LiteralPath $priv -Encoding UTF8
+    }
+    Ok 'SmartDNS 就位（DNS :6053 / Web :6080 / 隐私 :6081 / root:root）'
 } else {
     Warn "没找到 smartdns.exe，跳过 SmartDNS（AGH 面板的 SmartDNS 按钮会打不开）"
 }
