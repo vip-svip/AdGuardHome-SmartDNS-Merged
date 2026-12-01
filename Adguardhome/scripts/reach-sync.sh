@@ -1,28 +1,31 @@
 #!/system/bin/sh
 # ============================================================
-# 直连可达（reach-sync.sh）
+# 直连可达（reach-sync.sh）v2
 # ------------------------------------------------------------
-# 作用：把「域名 → 已探测可连的真实 IP」写成 smartdns 的静态
-#       address 映射，绕开运营商的 DNS 投毒应答。
+# 作用：把「域名 → 已探测可连的真实 IP」写成 AdGuardHome 的 DNS 重写，
+#       在 AGH 层直接应答，绕开运营商对上游 DNS 的投毒。
+#
+# 为什么走 AGH 而不是 smartdns：
+#   实测 PJD110 上 smartdns 的 address 静态映射会被 domain-rules 的
+#   -nameserver enc 压掉（github.com 仍返回 20.6.7.17、api 返回 .168），
+#   注释掉 enc 分流也不生效；而 AGH 的 rewrite 加完立即生效
+#   （github.com -> 20.205.243.166，code=200），且不重启任何服务。
 #
 # 为什么不是代理：
-#   这里只改「把域名解析成哪个 IP」，TCP/UDP 全部照旧直连出口，
-#   没有隧道、没有中转、没有端口转发。运营商把 223.5.5.5 的应答
-#   改成 31.13.92.37（Facebook 段）时，我们把该域名的 A 记录直接
-#   钉在实测能连通的真实 IP 上。
+#   只改「域名解析成哪个 IP」，TCP/UDP 全部照旧直连出口。
+#   没有隧道、没有中转、没有端口转发。
 #
 # 用法：
 #   sh reach-sync.sh            按 /data/adb/agh/reach.map 全量重建
-#   sh reach-sync.sh --clear    清空映射（关闭开关时用）
+#   sh reach-sync.sh --clear    清空（关闭开关时用）
 #   sh reach-sync.sh --quiet    不输出
 # ============================================================
-SD=/data/adb/agh/smartdns
-CONF_DIR="$SD/etc/smartdns"
-MDIR="$CONF_DIR/smartdns.conf"
 MAP=/data/adb/agh/reach.map
-OUT="$CONF_DIR/reach.conf"
-RESTART=/data/adb/agh/scripts/sd-restart.sh
-[ -f "$RESTART" ] || RESTART=/data/adb/modules/AdGuardHome/scripts/sd-restart.sh
+APPLIED=/data/adb/agh/reach.applied
+YAML=/data/adb/agh/bin/AdGuardHome.yaml
+CONF_PROP=/data/adb/agh/config.prop
+SD_CONF=/data/adb/agh/smartdns/etc/smartdns/smartdns.conf
+SD_REACH=/data/adb/agh/smartdns/etc/smartdns/reach.conf
 
 QUIET=0
 CLEAR=0
@@ -32,11 +35,22 @@ for a in "$@"; do
         --clear) CLEAR=1 ;;
     esac
 done
-
 say() { [ "$QUIET" = "1" ] || printf '%s\n' "$1"; }
 
-# TCP 443 连通探测：curl 对「TCP 通但证书不匹配」返回 35/51/60/0，
-# 对「连不上/超时」返回 7/28。只认前者为可用。
+# ---- AGH 接入参数 ----
+AGH_USER=root; AGH_PASS=root
+if [ -f "$CONF_PROP" ]; then
+    . "$CONF_PROP" 2>/dev/null
+    [ -n "$agh_user" ] && AGH_USER="$agh_user"
+    [ -n "$agh_pass" ] && AGH_PASS="$agh_pass"
+fi
+AGH_PORT=$(grep -A4 '^http:' "$YAML" 2>/dev/null | grep -oE ':[0-9]{2,5}' | head -1 | tr -dc '0-9')
+[ -n "$AGH_PORT" ] || AGH_PORT=40251
+API="http://127.0.0.1:$AGH_PORT/control/rewrite"
+
+api() { curl -s -m 8 -u "$AGH_USER:$AGH_PASS" "$@" 2>/dev/null; }
+
+# ---- 探活 ----
 probe() {
     curl -s -k --connect-timeout 3 -o /dev/null "https://$1" >/dev/null 2>&1
     case $? in
@@ -45,8 +59,6 @@ probe() {
     return 1
 }
 
-# 内置默认映射：这些 IP 都是本机实测能连通的（2026-12 复测）。
-# 用户可以在 reach.map 里增删，脚本每次都会重新探活，连不通的自动跳过。
 seed_map() {
     [ -f "$MAP" ] && return 0
     cat > "$MAP" <<'MAPEOF'
@@ -54,7 +66,7 @@ seed_map() {
 # 直连可达映射表
 # ------------------------------------------------------------
 # 每行：域名 IP1,IP2,...
-# 脚本会对每个 IP 做 TCP 443 探活，只把连得通的写进 smartdns。
+# 脚本会对每个 IP 做 TCP 443 探活，只把连得通的写进 AGH 重写。
 # 改完在隐私页把「直连可达」关一次再开，或执行：
 #   sh /data/adb/agh/scripts/reach-sync.sh
 # ============================================================
@@ -70,55 +82,66 @@ avatars.githubusercontent.com 185.199.111.133,185.199.108.133
 MAPEOF
 }
 
-gen_body() {
-    [ -f "$MAP" ] || return 0
+# ---- 清掉本脚本加过的重写 ----
+agh_clear() {
+    [ -f "$APPLIED" ] || return 0
+    _list=$(api "$API/list")
+    while read -r d; do
+        [ -n "$d" ] || continue
+        printf '%s' "$_list" | tr '}' '\n' | grep -F "\"domain\":\"$d\"" | while IFS= read -r chunk; do
+            a=$(printf '%s' "$chunk" | sed -n 's/.*"answer":"\([^"]*\)".*/\1/p')
+            [ -n "$a" ] || a=""
+            api -X POST "$API/delete" -H 'Content-Type: application/json' \
+                -d "{\"domain\":\"$d\",\"answer\":\"$a\"}" >/dev/null
+        done
+    done < "$APPLIED"
+    : > "$APPLIED"
+}
+
+agh_add() {
+    api -X POST "$API/add" -H 'Content-Type: application/json' \
+        -d "{\"domain\":\"$1\",\"answer\":\"$2\"}" >/dev/null
+    printf '%s\n' "$1" >> "$APPLIED"
+}
+
+# ---- smartdns 侧收尾：不再用 address，避免和 domain-rules 打架 ----
+sd_cleanup() {
+    mkdir -p "${SD_REACH%/*}" 2>/dev/null
+    printf '# 由 reach-sync.sh 生成；v2 起改用 AGH 重写，本文件只作占位\n' > "$SD_REACH" 2>/dev/null
+    if [ -f "$SD_CONF" ] && grep -q '^conf-file /etc/smartdns/reach.conf' "$SD_CONF" 2>/dev/null; then
+        sed -i 's|^conf-file /etc/smartdns/reach.conf|#conf-file /etc/smartdns/reach.conf|' "$SD_CONF" 2>/dev/null
+    fi
+}
+
+# ---- 主流程 ----
+seed_map
+mkdir -p /data/adb/agh 2>/dev/null
+[ -f "$APPLIED" ] || : > "$APPLIED"
+
+agh_clear
+
+if [ "$CLEAR" = "0" ] && [ -f "$MAP" ]; then
     while read -r dom ips rest; do
         case "$dom" in ''|\#*) continue ;; esac
-        case "$dom" in *[!A-Za-z0-9._-]*) continue ;; esac
+        case "$dom" in *[!A-Za-z0-9._*-]*) continue ;; esac
         [ -n "$ips" ] || continue
         printf '%s\n' "$ips" | tr ',' '\n' | while read -r ip; do
             ip=$(printf '%s' "$ip" | tr -d ' \t\r')
             [ -n "$ip" ] || continue
             case "$ip" in *[!0-9.]*) continue ;; esac
             if probe "$ip"; then
-                printf 'address /%s/%s\n' "$dom" "$ip"
+                agh_add "$dom" "$ip"
             fi
         done
     done < "$MAP"
-}
+fi
 
-write_out() {
-    mkdir -p "$CONF_DIR" 2>/dev/null
-    _tmp="$OUT.tmp.$$"
-    {
-        printf '# 由 reach-sync.sh 自动生成，请勿手改；改动写 %s\n' "$MAP"
-        if [ "$CLEAR" = "0" ]; then
-            gen_body
-        fi
-    } > "$_tmp" 2>/dev/null || { rm -f "$_tmp"; return 1; }
+sd_cleanup
 
-    _changed=0
-    if [ -f "$OUT" ] && cmp -s "$_tmp" "$OUT" 2>/dev/null; then
-        rm -f "$_tmp" 2>/dev/null
-    else
-        mv -f "$_tmp" "$OUT" 2>/dev/null
-        _changed=1
-    fi
-
-    # smartdns.conf 只引用一次；被手工删掉了就补回来
-    if [ -f "$MDIR" ] && ! grep -q 'reach\.conf' "$MDIR" 2>/dev/null; then
-        printf '\n# 直连可达映射（reach-sync.sh 生成）\nconf-file /etc/smartdns/reach.conf\n' >> "$MDIR"
-        _changed=1
-    fi
-
-    if [ "$_changed" = "1" ] && [ -f "$RESTART" ]; then
-        sh "$RESTART" >/dev/null 2>&1
-        say "reach: 映射已更新，SmartDNS 已重启"
-    else
-        say "reach: 映射无变化，未重启"
-    fi
-    return 0
-}
-
-seed_map
-write_out
+_n=$(wc -l < "$APPLIED" 2>/dev/null | tr -d ' ')
+[ -n "$_n" ] || _n=0
+if [ "$CLEAR" = "1" ]; then
+    say "reach: 已清空（0 条）"
+else
+    say "reach: 已写入 $_n 条 AGH 重写"
+fi
