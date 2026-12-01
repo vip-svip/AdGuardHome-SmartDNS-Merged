@@ -9,7 +9,7 @@
       - GET /dns-query/{ClientID}
       - POST /dns-query/{ClientID}
     insecure_enabled: false
-  address: 0.0.0.0:40251
+  address: 0.0.0.0:6666
   session_ttl: 30d
 users:
   - name: root

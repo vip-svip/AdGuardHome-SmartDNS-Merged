@@ -42,7 +42,7 @@ if [ -n "$LAN_IP" ]; then
 else
     am start -a android.intent.action.VIEW -d "http://127.0.0.1:$PORT"
 fi
-echo "SmartDNS 管理 UI: http://127.0.0.1:6080 (账号 root/root)"
+echo "SmartDNS 管理 UI: http://127.0.0.1:9999 (账号 root/root)"
 echo "上游服务器管理:  http://127.0.0.1:6081/upstream-manage.html"
 echo "隐私防护设置:    http://127.0.0.1:6081/  （根入口，自动跳转到免缓存页）"
 echo "内置规则目录:    $MODDIR/rules"
