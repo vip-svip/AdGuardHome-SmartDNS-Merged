@@ -14,6 +14,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -33,6 +34,7 @@ var (
 	flagUpstreams = flag.String("upstream", "", "上游，逗号分隔，覆盖 servers.conf")
 	flagLogLevel  = flag.String("log", "info", "日志级别 debug/info/warn/error")
 	flagNoDNS     = flag.Bool("no-dns", false, "只起 Web UI，不监听 DNS")
+	flagPrivAddr  = flag.String("privacy", "127.0.0.1:6081", "隐私开关 CGI 监听地址（AGH 隐私页用）")
 )
 
 // Config 是进程内唯一的可变配置，上游列表热更新。
@@ -110,6 +112,48 @@ func (c *Config) SetLogLevel(v string) {
 	_ = os.WriteFile(filepath.Join(c.dir, "loglevel.conf"), []byte(v+"\n"), 0o644)
 }
 
+// AghAPI 返回 AdGuardHome 控制接口的基地址（读 <data>/agh.conf 的 url=）。
+func (c *Config) AghAPI() string {
+	b, err := os.ReadFile(filepath.Join(c.dir, "agh.conf"))
+	if err == nil {
+		for _, line := range strings.Split(string(b), "\n") {
+			kv := strings.SplitN(strings.TrimSpace(line), "=", 2)
+			if len(kv) == 2 && strings.TrimSpace(kv[0]) == "url" {
+				if v := strings.TrimSpace(kv[1]); strings.HasPrefix(v, "http") {
+					return v
+				}
+			}
+		}
+	}
+	return "http://127.0.0.1:3000"
+}
+
+// AghAuth 返回 AGH 面板账号，缺省 root/root（和仓库里跑的 yaml 一致）。
+func (c *Config) AghAuth() (string, string) {
+	u, p := "root", "root"
+	b, err := os.ReadFile(filepath.Join(c.dir, "agh.conf"))
+	if err != nil {
+		return u, p
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		kv := strings.SplitN(strings.TrimSpace(line), "=", 2)
+		if len(kv) != 2 {
+			continue
+		}
+		switch strings.TrimSpace(kv[0]) {
+		case "user":
+			if v := strings.TrimSpace(kv[1]); v != "" {
+				u = v
+			}
+		case "password":
+			if v := strings.TrimSpace(kv[1]); v != "" {
+				p = v
+			}
+		}
+	}
+	return u, p
+}
+
 func readServers(path string) []string {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -167,6 +211,9 @@ func main() {
 	if err := os.MkdirAll(*flagDataDir, 0o755); err != nil {
 		log.Fatalf("建数据目录失败: %v", err)
 	}
+	if lf, ferr := os.OpenFile(filepath.Join(*flagDataDir, "smartdns.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); ferr == nil {
+		log.SetOutput(io.MultiWriter(os.Stderr, lf))
+	}
 	cfg, err := loadConfig(*flagDataDir)
 	if err != nil {
 		log.Fatalf("读配置失败: %v", err)
@@ -179,7 +226,15 @@ func main() {
 
 	stats := newStats(*flagDataDir)
 	cache := newCache()
-	app := &App{cfg: cfg, stats: stats, cache: cache, webroot: webroot, started: time.Now()}
+	app := &App{
+		cfg:     cfg,
+		stats:   stats,
+		cache:   cache,
+		privacy: newPrivacyStore(*flagDataDir),
+		webroot: webroot,
+		dataDir: *flagDataDir,
+		started: time.Now(),
+	}
 
 	// DNS
 	if !*flagNoDNS {
@@ -195,6 +250,13 @@ func main() {
 	go func() {
 		if err := app.ListenAndServe(*flagHTTPAddr); err != nil {
 			log.Printf("[http] 启动失败: %v", err)
+		}
+	}()
+
+	// 隐私开关 CGI（AGH 隐私页里两个开关打的就是这里）
+	go func() {
+		if err := app.ListenPrivacy(*flagPrivAddr); err != nil {
+			log.Printf("[privacy] 启动失败: %v", err)
 		}
 	}()
 
@@ -216,7 +278,9 @@ type App struct {
 	cfg     *Config
 	stats   *Stats
 	cache   *Cache
+	privacy *PrivacyStore
 	webroot string
+	dataDir string
 	started time.Time
 }
 

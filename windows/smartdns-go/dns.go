@@ -1,9 +1,15 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"crypto/tls"
 	"encoding/binary"
+	"fmt"
+	"io"
 	"log"
 	"net"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -83,8 +89,8 @@ func (c *Cache) Put(q, resp []byte) {
 	if ttl < 30 {
 		ttl = 30
 	}
-	if ttl > 3600 {
-		ttl = 3600
+	if ttl > 86400 {
+		ttl = 86400
 	}
 	c.mu.Lock()
 	if len(c.m) >= c.max {
@@ -224,6 +230,7 @@ func (s *DNSServer) resolve(q []byte, client string) []byte {
 	}
 	if resp, hit := s.cache.Get(q); hit {
 		s.stats.addCached()
+		resp = sortAnswers(resp)
 		return resp
 	}
 	resp, err := s.queryUpstream(q)
@@ -231,11 +238,33 @@ func (s *DNSServer) resolve(q []byte, client string) []byte {
 		return servfail(q)
 	}
 	s.cache.Put(q, resp)
+	resp = sortAnswers(resp)
 	return resp
 }
 
 func (s *DNSServer) queryUpstream(q []byte) ([]byte, error) {
 	ups := s.cfg.Upstreams()
+	if len(ups) == 0 {
+		return nil, errNoUpstream
+	}
+	var enc, plain []string
+	for _, u := range ups {
+		if strings.HasPrefix(u, "https://") || strings.HasPrefix(u, "tls://") {
+			enc = append(enc, u)
+		} else {
+			plain = append(plain, u)
+		}
+	}
+	// 加密上游优先：明文 53 是投毒/污染唯一能伸手的地方
+	if len(enc) > 0 {
+		if b, err := raceUpstreams(enc, q); err == nil {
+			return b, nil
+		}
+	}
+	return raceUpstreams(plain, q)
+}
+
+func raceUpstreams(ups []string, q []byte) ([]byte, error) {
 	if len(ups) == 0 {
 		return nil, errNoUpstream
 	}
@@ -247,6 +276,9 @@ func (s *DNSServer) queryUpstream(q []byte) ([]byte, error) {
 	for _, u := range ups {
 		go func(u string) {
 			b, err := queryOne(u, q)
+			if err != nil {
+				log.Printf("[upstream] %s 失败: %v", u, err)
+			}
 			ch <- result{b, err}
 		}(u)
 	}
@@ -260,8 +292,7 @@ func (s *DNSServer) queryUpstream(q []byte) ([]byte, error) {
 		if len(r.b) < 12 {
 			continue
 		}
-		rcode := r.b[3] & 0x0F
-		if rcode == 2 { // SERVFAIL 换下一个
+		if rcode := r.b[3] & 0x0F; rcode == 2 {
 			lastErr = errServfail
 			continue
 		}
@@ -271,12 +302,22 @@ func (s *DNSServer) queryUpstream(q []byte) ([]byte, error) {
 }
 
 func queryOne(up string, q []byte) ([]byte, error) {
-	conn, err := net.DialTimeout("udp", up, 3*time.Second)
+	switch {
+	case strings.HasPrefix(up, "https://"):
+		return queryDoH(up, q)
+	case strings.HasPrefix(up, "tls://"):
+		return queryDoT(strings.TrimPrefix(up, "tls://"), q)
+	}
+	return queryUDP(up, q)
+}
+
+func queryUDP(up string, q []byte) ([]byte, error) {
+	conn, err := net.DialTimeout("udp", up, 6*time.Second)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close()
-	_ = conn.SetDeadline(time.Now().Add(3 * time.Second))
+	_ = conn.SetDeadline(time.Now().Add(6 * time.Second))
 	if _, err := conn.Write(q); err != nil {
 		return nil, err
 	}
@@ -288,6 +329,197 @@ func queryOne(up string, q []byte) ([]byte, error) {
 	out := make([]byte, n)
 	copy(out, buf[:n])
 	return out, nil
+}
+
+// queryDoH 发 RFC 8484 的 application/dns-message POST。
+func queryDoH(url string, q []byte) ([]byte, error) {
+	req, err := http.NewRequest("POST", url, bytes.NewReader(q))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/dns-message")
+	req.Header.Set("Accept", "application/dns-message")
+	req.Header.Set("User-Agent", "smartdns-win/1.2026")
+	resp, err := dohClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, fmt.Errorf("doh %s: status %d", url, resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 65535))
+}
+
+func queryDoT(addr string, q []byte) ([]byte, error) {
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		host, port = addr, "853"
+	}
+	ip := host
+	if net.ParseIP(host) == nil {
+		if ip, err = resolveViaBootstrap(host); err != nil {
+			return nil, err
+		}
+	}
+	d := &net.Dialer{Timeout: 6 * time.Second}
+	raw, err := d.Dial("tcp", net.JoinHostPort(ip, port))
+	if err != nil {
+		return nil, err
+	}
+	tc := tls.Client(raw, &tls.Config{ServerName: host})
+	if err := tc.Handshake(); err != nil {
+		_ = raw.Close()
+		return nil, err
+	}
+	defer tc.Close()
+	_ = tc.SetDeadline(time.Now().Add(10 * time.Second))
+	frame := make([]byte, 2+len(q))
+	binary.BigEndian.PutUint16(frame[0:2], uint16(len(q)))
+	copy(frame[2:], q)
+	if _, err := tc.Write(frame); err != nil {
+		return nil, err
+	}
+	hdr := make([]byte, 2)
+	if _, err := io.ReadFull(tc, hdr); err != nil {
+		return nil, err
+	}
+	n := int(binary.BigEndian.Uint16(hdr))
+	out := make([]byte, n)
+	if _, err := io.ReadFull(tc, out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// dohClient 自己解 DoH 域名，避免走系统 DNS 形成环路。
+var dohClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		Proxy:             nil,
+		ForceAttemptHTTP2: true,
+		DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ip := host
+			if net.ParseIP(host) == nil {
+				if ip, err = resolveViaBootstrap(host); err != nil {
+					return nil, err
+				}
+			}
+			d := &net.Dialer{Timeout: 6 * time.Second}
+			raw, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+			if err != nil {
+				return nil, err
+			}
+			tc := tls.Client(raw, &tls.Config{ServerName: host})
+			if err := tc.HandshakeContext(ctx); err != nil {
+				_ = raw.Close()
+				return nil, err
+			}
+			return tc, nil
+		},
+	},
+}
+
+// dohPinned 是 DoH 主机的钉死 IP。
+// 用明文 53 去解 doh.pub 本身，正好走的是最容易被劫持的那条路；
+// 钉死之后 TLS 证书校验兜住身份，劫持者拿不到伪造证书就握不上手。
+var dohPinned = map[string]string{
+	"doh.pub":        "1.12.12.12",
+	"dns.alidns.com": "223.5.5.5",
+	"doh.360.cn":     "101.226.4.6",
+}
+
+type bootEntry struct {
+	ip  string
+	exp time.Time
+}
+
+var bootCache sync.Map
+
+// resolveViaBootstrap 用明文 53 查 DoH/DoT 服务器自己的地址（这里的污染不影响
+// 后续的 TLS 校验，拿错 IP 只是握手失败，不会把假答案喂给客户端）。
+func resolveViaBootstrap(host string) (string, error) {
+	if ip, ok := dohPinned[host]; ok {
+		return ip, nil
+	}
+	if v, ok := bootCache.Load(host); ok {
+		e := v.(bootEntry)
+		if time.Now().Before(e.exp) {
+			return e.ip, nil
+		}
+	}
+	servers := []string{"223.5.5.5:53", "119.29.29.29:53", "223.6.6.6:53"}
+	q := buildQuery(host, 1, uint16(time.Now().UnixNano()))
+	var lastErr error
+	for _, srv := range servers {
+		b, err := queryUDP(srv, q)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		ips := parseARecords(b)
+		if len(ips) == 0 {
+			lastErr = fmt.Errorf("no A for %s via %s", host, srv)
+			continue
+		}
+		bootCache.Store(host, bootEntry{ips[0], time.Now().Add(10 * time.Minute)})
+		return ips[0], nil
+	}
+	if lastErr == nil {
+		lastErr = fmt.Errorf("bootstrap failed for %s", host)
+	}
+	return "", lastErr
+}
+
+func buildQuery(host string, qtype, id uint16) []byte {
+	buf := make([]byte, 12, 12+len(host)+6)
+	binary.BigEndian.PutUint16(buf[0:2], id)
+	binary.BigEndian.PutUint16(buf[2:4], 0x0100)
+	binary.BigEndian.PutUint16(buf[4:6], 1)
+	for _, part := range strings.Split(host, ".") {
+		buf = append(buf, byte(len(part)))
+		buf = append(buf, part...)
+	}
+	buf = append(buf, 0x00, byte(qtype>>8), byte(qtype), 0x00, 0x01)
+	return buf
+}
+
+func parseARecords(msg []byte) []string {
+	if len(msg) < 12 {
+		return nil
+	}
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	an := int(binary.BigEndian.Uint16(msg[6:8]))
+	off := 12
+	for i := 0; i < qd; i++ {
+		n, ok := skipName(msg, off)
+		if !ok || n+4 > len(msg) {
+			return nil
+		}
+		off = n + 4
+	}
+	var out []string
+	for i := 0; i < an; i++ {
+		n, ok := skipName(msg, off)
+		if !ok || n+10 > len(msg) {
+			return out
+		}
+		typ := binary.BigEndian.Uint16(msg[n : n+2])
+		rdlen := int(binary.BigEndian.Uint16(msg[n+8 : n+10]))
+		rd := n + 10
+		if rd+rdlen > len(msg) {
+			return out
+		}
+		if typ == 1 && rdlen == 4 {
+			out = append(out, net.IP(msg[rd:rd+4]).String())
+		}
+		off = rd + rdlen
+	}
+	return out
 }
 
 // ---------- DNS 报文工具 ----------
@@ -327,6 +559,95 @@ func dnsQuestion(msg []byte) (name string, qtype, qclass uint16, qend int, ok bo
 	qtype = binary.BigEndian.Uint16(msg[off : off+2])
 	qclass = binary.BigEndian.Uint16(msg[off+2 : off+4])
 	return strings.ToLower(strings.Join(labels, ".")), qtype, qclass, off + 4, true
+}
+
+// sortAnswers 对齐安卓 smartdns 的应答策略：
+//   - response-mode fastest-ip + speed-check-mode ping,tcp:443
+//     => 多条 A 记录按 tcp:443 可达性排序，连得上的排前面
+//   - rr-ttl-reply-max 300
+//     => 下发给客户端的 TTL 不超过 300 秒（缓存内部仍按真实 TTL）
+//
+// 只动 RDATA 的 4 个字节，报文其余结构（名字压缩指针等）原样保留。
+func sortAnswers(resp []byte) []byte {
+	if len(resp) < 12 {
+		return resp
+	}
+	qd := int(binary.BigEndian.Uint16(resp[4:6]))
+	an := int(binary.BigEndian.Uint16(resp[6:8]))
+	if an == 0 {
+		return resp
+	}
+	off := 12
+	for i := 0; i < qd; i++ {
+		n, ok := skipName(resp, off)
+		if !ok || n+4 > len(resp) {
+			return resp
+		}
+		off = n + 4
+	}
+	type aRR struct {
+		ttlOff int
+		rdata  int
+	}
+	var list []aRR
+	for i := 0; i < an; i++ {
+		n, ok := skipName(resp, off)
+		if !ok || n+10 > len(resp) {
+			return resp
+		}
+		typ := binary.BigEndian.Uint16(resp[n : n+2])
+		rdlen := int(binary.BigEndian.Uint16(resp[n+8 : n+10]))
+		rdata := n + 10
+		if rdata+rdlen > len(resp) {
+			return resp
+		}
+		if typ == 1 && rdlen == 4 {
+			list = append(list, aRR{ttlOff: n + 4, rdata: rdata})
+		}
+		off = rdata + rdlen
+	}
+	for _, r := range list {
+		if ttl := binary.BigEndian.Uint32(resp[r.ttlOff : r.ttlOff+4]); ttl > 300 {
+			binary.BigEndian.PutUint32(resp[r.ttlOff:r.ttlOff+4], 300)
+		}
+	}
+	if len(list) < 2 {
+		return resp
+	}
+	raw := make([][4]byte, len(list))
+	for i, r := range list {
+		copy(raw[i][:], resp[r.rdata:r.rdata+4])
+	}
+	okIP := make([]bool, len(list))
+	var wg sync.WaitGroup
+	for i := range raw {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			ip := net.IP(raw[i][:]).String()
+			c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, "443"), 1500*time.Millisecond)
+			if err == nil {
+				okIP[i] = true
+				_ = c.Close()
+			}
+		}(i)
+	}
+	wg.Wait()
+	order := make([]int, 0, len(list))
+	for i := range list {
+		if okIP[i] {
+			order = append(order, i)
+		}
+	}
+	for i := range list {
+		if !okIP[i] {
+			order = append(order, i)
+		}
+	}
+	for dst, src := range order {
+		copy(resp[list[dst].rdata:list[dst].rdata+4], raw[src][:])
+	}
+	return truncateA(resp, 8)
 }
 
 func skipName(msg []byte, off int) (int, bool) {
@@ -444,3 +765,73 @@ var (
 type errStr string
 
 func (e errStr) Error() string { return string(e) }
+
+
+// truncateA 按 max-reply-ip-num 语义，只保留前 max 条 A 记录。
+// 前提：所有 RR 的名字都用指向 question 的 0x0C 压缩指针；
+// 出现其它形态就放弃截断，宁可多给不漏包。
+func truncateA(resp []byte, max int) []byte {
+	if len(resp) < 12 {
+		return resp
+	}
+	qd := int(binary.BigEndian.Uint16(resp[4:6]))
+	an := int(binary.BigEndian.Uint16(resp[6:8]))
+	ns := int(binary.BigEndian.Uint16(resp[8:10]))
+	if an == 0 || qd == 0 || ns != 0 {
+		return resp
+	}
+	qEnd := 12
+	for i := 0; i < qd; i++ {
+		n, ok := skipName(resp, qEnd)
+		if !ok || n+4 > len(resp) {
+			return resp
+		}
+		qEnd = n + 4
+	}
+	type rr struct {
+		start, end int
+		isA        bool
+	}
+	rrs := make([]rr, 0, an)
+	off := qEnd
+	for i := 0; i < an; i++ {
+		start := off
+		n, ok := skipName(resp, off)
+		if !ok || n+10 > len(resp) {
+			return resp
+		}
+		typ := binary.BigEndian.Uint16(resp[n : n+2])
+		rdlen := int(binary.BigEndian.Uint16(resp[n+8 : n+10]))
+		end := n + 10 + rdlen
+		if end > len(resp) {
+			return resp
+		}
+		rrs = append(rrs, rr{start, end, typ == 1})
+		off = end
+	}
+	total := 0
+	for _, r := range rrs {
+		if r.isA {
+			total++
+		}
+	}
+	if total <= max {
+		return resp
+	}
+	out := make([]byte, 0, len(resp))
+	out = append(out, resp[:qEnd]...)
+	seen, kept := 0, 0
+	for _, r := range rrs {
+		if r.isA {
+			seen++
+			if seen > max {
+				continue
+			}
+		}
+		out = append(out, resp[r.start:r.end]...)
+		kept++
+	}
+	out = append(out, resp[off:]...)
+	binary.BigEndian.PutUint16(out[6:8], uint16(kept))
+	return out
+}

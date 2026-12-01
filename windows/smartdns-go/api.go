@@ -251,13 +251,22 @@ func (a *App) handleUpstream(w http.ResponseWriter, r *http.Request) {
 		for i, u := range list {
 			host, port := splitUpstream(u)
 			out = append(out, map[string]any{
-				"id":       i + 1,
-				"name":     u,
-				"address":  host,
-				"port":     port,
-				"protocol": "udp",
-				"enabled":  true,
-				"remark":   "",
+				"id":                  i + 1,
+				"name":                u,
+				"address":             host,
+				"host":                u,
+				"ip":                  host,
+				"port":                port,
+				"protocol":            "udp",
+				"server_type":         "UDP",
+				"security":            "None",
+				"status":              "Enabled",
+				"enabled":             true,
+				"remark":              "",
+				"query_success_rate":  100,
+				"avg_time":            0,
+				"total_query_count":   0,
+				"total_query_success": 0,
 			})
 		}
 		writeData(w, map[string]any{"upstream_server_list": out})
