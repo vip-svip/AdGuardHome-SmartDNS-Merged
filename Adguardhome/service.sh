@@ -1207,20 +1207,31 @@ fi
 # ---- 开机确定性重建：DNS REDIRECT 链 ----
 # --sni-force 只建 SNI/QUIC 链，不建 DNS REDIRECT。实测开机后 ADGUARDB
 # 常常只剩 RETURN 规则、没有 REDIRECT，此时系统 DNS 直连出口被投毒，
-# 表现为整机解析极慢或打不开。这里在 AGH 就绪后强制跑一次 --once 全量建链。
-# 注意：不能只看 pidof——AGH 若因 sessions.db 首次打开超时 fatal 退出，
-# 该条件不满足会直接跳过，导致 REDIRECT 永久缺失（守护循环只重建 SNI）。
-# 改为最多等 30s，无论 AGH 是否已在，都先把 REDIRECT 链建好。
-_rd_t=0
-while [ "$_rd_t" -lt 30 ] && ! pidof AdGuardHome >/dev/null 2>&1; do
-    sleep 2
-    _rd_t=$((_rd_t + 2))
-done
+# 表现为整机解析极慢或打不开。
+#
+# 2026-12-02：去掉 pidof AdGuardHome 前置判断。REDIRECT 链是内核态规则，
+# 和 AGH 进程在不在没有因果关系；原来最多白等 30 秒，AGH 一旦因
+# sessions.db 首次打开超时 fatal 退出，等完仍然缺链。现在无条件建，
+# 最多重试 4 次（每次间隔 3 秒）。
+#
+# 另：主链是 A/B 轮换的（ADGUARD / ADGUARDB），当前活动链由 iptables.sh
+# 的 active_v4 决定，验证必须两条都看，不能只 grep ADGUARDB —— 否则活动
+# 链是 ADGUARD 时会误报「未建成」。
 if [ -f "$SCRIPT_DIR/iptables.sh" ]; then
-    sh "$SCRIPT_DIR/iptables.sh" --once >/dev/null 2>&1
-    sleep 6
-    if iptables -t nat -S ADGUARDB 2>/dev/null | grep -q 'REDIRECT --to-ports'; then
-        log "[BOOT] DNS REDIRECT 链已确定性重建。"
+    _rd_ok=0
+    _rd_try=0
+    while [ "$_rd_try" -lt 4 ]; do
+        sh "$SCRIPT_DIR/iptables.sh" --once >/dev/null 2>&1
+        sleep 3
+        if iptables -t nat -S ADGUARD  2>/dev/null | grep -q 'REDIRECT --to-ports' || \
+           iptables -t nat -S ADGUARDB 2>/dev/null | grep -q 'REDIRECT --to-ports'; then
+            _rd_ok=1
+            break
+        fi
+        _rd_try=$((_rd_try + 1))
+    done
+    if [ "$_rd_ok" -eq 1 ]; then
+        log "[BOOT] DNS REDIRECT 链已确定性重建（第 $((_rd_try + 1)) 次尝试）。"
     else
         log "[WARN] [BOOT] DNS REDIRECT 链未建成，交由守护自愈。"
     fi
