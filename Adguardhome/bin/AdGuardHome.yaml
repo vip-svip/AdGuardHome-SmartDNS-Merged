@@ -171,10 +171,9 @@ filters:
     url: /data/adb/modules/AdGuardHome/rules/基站WiFi隐私.txt
     name: 基站WiFi隐私
     id: 1795594387
-  - enabled: true
-    url: /data/adb/modules/AdGuardHome/rules/脚本拦截.txt
-    name: List 1795603981
-    id: 1795603981
+  # 2026-12-02 移除：这条 filter 的 url 指向 rules/脚本拦截.txt，而仓库 rules/ 下
+  # 从来没有这个文件（AGH 只会把 name 生成成 List_<id>.txt 存到 rules/subscriptions/），
+  # 新装设备加载时必报文件不存在。设备上已下载好的副本自行保留在 subscriptions 里。
 whitelist_filters:
   - enabled: true
     url: /data/adb/modules/AdGuardHome/rules/myallow.txt
