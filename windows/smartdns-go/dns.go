@@ -403,34 +403,48 @@ var dohClient = &http.Client{
 			if err != nil {
 				return nil, err
 			}
-			ip := host
+			cands := []string{host}
 			if net.ParseIP(host) == nil {
-				if ip, err = resolveViaBootstrap(host); err != nil {
-					return nil, err
+				cands = bootstrapCandidates(host)
+				if len(cands) == 0 {
+					return nil, fmt.Errorf("no candidate addr for %s", host)
 				}
 			}
-			d := &net.Dialer{Timeout: 6 * time.Second}
-			raw, err := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
-			if err != nil {
-				return nil, err
+			var lastErr error
+			for _, ip := range cands {
+				d := &net.Dialer{Timeout: 6 * time.Second}
+				raw, derr := d.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+				if derr != nil {
+					lastErr = derr
+					continue
+				}
+				tc := tls.Client(raw, &tls.Config{ServerName: host})
+				if herr := tc.HandshakeContext(ctx); herr != nil {
+					_ = raw.Close()
+					lastErr = herr
+					continue
+				}
+				return tc, nil
 			}
-			tc := tls.Client(raw, &tls.Config{ServerName: host})
-			if err := tc.HandshakeContext(ctx); err != nil {
-				_ = raw.Close()
-				return nil, err
+			if lastErr == nil {
+				lastErr = fmt.Errorf("dial %s failed", host)
 			}
-			return tc, nil
+			return nil, lastErr
 		},
 	},
 }
 
-// dohPinned 是 DoH 主机的钉死 IP。
-// 用明文 53 去解 doh.pub 本身，正好走的是最容易被劫持的那条路；
-// 钉死之后 TLS 证书校验兜住身份，劫持者拿不到伪造证书就握不上手。
+// dohPinned 是 DoH 主机的钉死地址，允许一个域名挂多个（逗号分隔），拨号时按序重试。
+//
+// 2026-12 实测：本机所在出口对 IPv4 的 TCP 做定向丢弃——连 110.242.68.66
+// （百度）的 80/443/22 全部 SYN 无响应，14.215.177.39（QQ）同样，只有
+// 223.5.5.5 这类白名单 IP 能通；而 IPv6 完整放行（2400:3200::1 跑 DoH
+// 稳定 160~190ms，2400:3200:baba::1 备用）。
+// 所以这里钉的是 IPv6。TLS 证书校验兜住身份，钉 IP 不降低安全性。
 var dohPinned = map[string]string{
-	"doh.pub":        "1.12.12.12",
-	"dns.alidns.com": "223.5.5.5",
-	"doh.360.cn":     "101.226.4.6",
+	"doh.pub":        "2402:4e00::,2402:4e01::",
+	"dns.alidns.com": "2400:3200::1,2400:3200:baba::1",
+	"doh.360.cn":     "240e:5a::6666,101.226.4.6",
 }
 
 type bootEntry struct {
@@ -440,39 +454,67 @@ type bootEntry struct {
 
 var bootCache sync.Map
 
-// resolveViaBootstrap 用明文 53 查 DoH/DoT 服务器自己的地址（这里的污染不影响
-// 后续的 TLS 校验，拿错 IP 只是握手失败，不会把假答案喂给客户端）。
-func resolveViaBootstrap(host string) (string, error) {
+// bootstrapCandidates 返回某个 DoH/DoT 主机的全部候选地址，按优先顺序。
+// 拨号方逐个尝试，前一个不通就换下一个——本机这条出口的 IPv6 也会抖动，
+// 单钉一个地址会在抖动窗口里整段解析失败。
+func bootstrapCandidates(host string) []string {
 	if ip, ok := dohPinned[host]; ok {
-		return ip, nil
+		var out []string
+		for _, p := range strings.Split(ip, ",") {
+			if p = strings.TrimSpace(p); p != "" {
+				out = append(out, p)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
 	}
 	if v, ok := bootCache.Load(host); ok {
 		e := v.(bootEntry)
 		if time.Now().Before(e.exp) {
-			return e.ip, nil
+			return []string{e.ip}
 		}
 	}
-	servers := []string{"223.5.5.5:53", "119.29.29.29:53", "223.6.6.6:53"}
-	q := buildQuery(host, 1, uint16(time.Now().UnixNano()))
+	// 明文 bootstrap（只用来找 DoH/DoT 服务器自己的地址，拿错只是握手失败，
+	// 不会把假答案喂给客户端）。先问 AAAA 再问 A：IPv6 出口质量明显更好。
+	servers := []string{"223.5.5.5:53", "223.6.6.6:53", "119.29.29.29:53"}
 	var lastErr error
-	for _, srv := range servers {
-		b, err := queryUDP(srv, q)
-		if err != nil {
-			lastErr = err
-			continue
+	for _, qt := range []uint16{28, 1} {
+		q := buildQuery(host, qt, uint16(time.Now().UnixNano()))
+		for _, srv := range servers {
+			b, err := queryUDP(srv, q)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			var ips []string
+			if qt == 28 {
+				ips = parseAAAARecords(b)
+			} else {
+				ips = parseARecords(b)
+			}
+			if len(ips) == 0 {
+				lastErr = fmt.Errorf("no addr for %s (qtype %d) via %s", host, qt, srv)
+				continue
+			}
+			bootCache.Store(host, bootEntry{ips[0], time.Now().Add(10 * time.Minute)})
+			return ips
 		}
-		ips := parseARecords(b)
-		if len(ips) == 0 {
-			lastErr = fmt.Errorf("no A for %s via %s", host, srv)
-			continue
-		}
-		bootCache.Store(host, bootEntry{ips[0], time.Now().Add(10 * time.Minute)})
-		return ips[0], nil
 	}
 	if lastErr == nil {
 		lastErr = fmt.Errorf("bootstrap failed for %s", host)
 	}
-	return "", lastErr
+	return nil
+}
+
+// resolveViaBootstrap 用明文 53 查 DoH/DoT 服务器自己的地址（这里的污染不影响
+// 后续的 TLS 校验，拿错 IP 只是握手失败，不会把假答案喂给客户端）。
+func resolveViaBootstrap(host string) (string, error) {
+	c := bootstrapCandidates(host)
+	if len(c) == 0 {
+		return "", fmt.Errorf("bootstrap failed for %s", host)
+	}
+	return c[0], nil
 }
 
 func buildQuery(host string, qtype, id uint16) []byte {
@@ -516,6 +558,41 @@ func parseARecords(msg []byte) []string {
 		}
 		if typ == 1 && rdlen == 4 {
 			out = append(out, net.IP(msg[rd:rd+4]).String())
+		}
+		off = rd + rdlen
+	}
+	return out
+}
+
+// parseAAAARecords 从响应里取全部 AAAA（type 28）。
+func parseAAAARecords(msg []byte) []string {
+	if len(msg) < 12 {
+		return nil
+	}
+	qd := int(binary.BigEndian.Uint16(msg[4:6]))
+	an := int(binary.BigEndian.Uint16(msg[6:8]))
+	off := 12
+	for i := 0; i < qd; i++ {
+		n, ok := skipName(msg, off)
+		if !ok || n+4 > len(msg) {
+			return nil
+		}
+		off = n + 4
+	}
+	var out []string
+	for i := 0; i < an; i++ {
+		n, ok := skipName(msg, off)
+		if !ok || n+10 > len(msg) {
+			return out
+		}
+		typ := binary.BigEndian.Uint16(msg[n : n+2])
+		rdlen := int(binary.BigEndian.Uint16(msg[n+8 : n+10]))
+		rd := n + 10
+		if rd+rdlen > len(msg) {
+			return out
+		}
+		if typ == 28 && rdlen == 16 {
+			out = append(out, net.IP(msg[rd:rd+16]).String())
 		}
 		off = rd + rdlen
 	}

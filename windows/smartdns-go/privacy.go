@@ -28,6 +28,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -301,6 +302,13 @@ func (a *App) readReachMap() [][2]string {
 	return out
 }
 
+const (
+	// reachProbeBudget 是单次探活的总预算（含握手 + 首字节）
+	reachProbeBudget = 8 * time.Second
+	// reachTTFBBudget 是手到首字节的上限，超过就认为这个 IP 实际不可用
+	reachTTFBBudget = 2000 * time.Millisecond
+)
+
 // probeReach 判断「这个 IP 能不能真的把这个域名拉起来」。
 //
 // 只做裸 TCP 会把「TCP 通、但 TLS 被 RST 或掐在握手中间」的 IP 也当成可用，
@@ -313,12 +321,56 @@ func probeReach(domain, ip string) bool {
 		return false
 	}
 	defer raw.Close()
-	_ = raw.SetDeadline(time.Now().Add(6 * time.Second))
+	_ = raw.SetDeadline(time.Now().Add(reachProbeBudget))
 	tc := tls.Client(raw, &tls.Config{ServerName: domain})
 	if err := tc.Handshake(); err != nil {
 		return false
 	}
-	_ = tc.Close()
+	defer tc.Close()
+
+	// 光握手不够。实测存在「握手 70ms、首字节 5 秒」的节点，
+	// 浏览器连上就得干等，表现就是"网页打开慢"。
+	// 所以再真发一个请求，量到第一个字节的时间，超过预算就判废。
+	t0 := time.Now()
+	req := "GET / HTTP/1.1\r\nHost: " + domain +
+		"\r\nUser-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36" +
+		"\r\nAccept: text/html,application/xhtml+xml,*/*\r\nAccept-Language: zh-CN,zh;q=0.9\r\nConnection: close\r\n\r\n"
+	if _, err := tc.Write([]byte(req)); err != nil {
+		return false
+	}
+	buf := make([]byte, 128)
+	n, err := tc.Read(buf)
+	if err != nil || n == 0 {
+		return false
+	}
+	ttfb := time.Since(t0)
+	if ttfb > reachTTFBBudget {
+		logf("[privacy] reach %s@%s 握手通过但首字节 %dms，判废", domain, ip, ttfb.Milliseconds())
+		return false
+	}
+	// 关键：必须验状态行。
+	// 实测存在握手 100ms、首字节 180ms、但返回 "500 Domain Not Found" 的节点——
+	// 那是 SNI 被中间设备改写、转到假的 Fastly 边缘，浏览器拿到这种空页
+	// 表现就是"打开了但白屏/500"。只测首字节会把这种假节点钉进重写，比不钉更糟。
+	line := string(buf[:n])
+	if i := strings.IndexByte(line, '\n'); i >= 0 {
+		line = line[:i]
+	}
+	line = strings.TrimRight(line, "\r")
+	code := 0
+	if strings.HasPrefix(line, "HTTP/") {
+		if sp := strings.IndexByte(line, ' '); sp > 0 {
+			rest := line[sp+1:]
+			if sp2 := strings.IndexByte(rest, ' '); sp2 > 0 {
+				rest = rest[:sp2]
+			}
+			code, _ = strconv.Atoi(rest)
+		}
+	}
+	if code < 200 || code >= 400 {
+		logf("[privacy] reach %s@%s 状态码 %d（%s），判废", domain, ip, code, line)
+		return false
+	}
 	return true
 }
 
@@ -351,17 +403,56 @@ func (a *App) applyReach(on bool) int {
 		}
 		byDomain[d[0]] = append(byDomain[d[0]], d[1])
 	}
+	// 所有 (域名, IP) 一次性并发探活。串行做的话 9 个域名 × 4 个 IP × 8s 要好几分钟，
+	// 隐私页那边早就超时了。探活本身互不依赖，并发是安全的。
+	type probeResult struct {
+		domain string
+		ip     string
+		ok     bool
+	}
+	var (
+		wg      sync.WaitGroup
+		mu      sync.Mutex
+		results []probeResult
+	)
+	for _, domain := range order {
+		for _, ip := range byDomain[domain] {
+			wg.Add(1)
+			go func(d, ip string) {
+				defer wg.Done()
+				ok := probeReach(d, ip)
+				mu.Lock()
+				results = append(results, probeResult{d, ip, ok})
+				mu.Unlock()
+			}(domain, ip)
+		}
+	}
+	wg.Wait()
+
+	okSet := map[string]bool{}
+	for _, r := range results {
+		if r.ok {
+			okSet[r.domain+"|"+r.ip] = true
+		}
+	}
+
 	n := 0
 	for _, domain := range order {
-		var good []string
+		var good, bad []string
 		for _, ip := range byDomain[domain] {
-			if probeReach(domain, ip) {
+			if okSet[domain+"|"+ip] {
 				good = append(good, ip)
+			} else {
+				bad = append(bad, ip)
 			}
 		}
-		if len(good) < 2 {
-			logf("[privacy] reach %s 仅 %d 个 IP 握手成功，跳过（回退上游多 IP）", domain, len(good))
+		if len(good) == 0 {
+			// 一个都不行就回退上游：至少让浏览器自己从原答案里挑
+			logf("[privacy] reach %s 全部 %d 个 IP 不可用，回退上游多 IP", domain, len(byDomain[domain]))
 			continue
+		}
+		if len(bad) > 0 {
+			logf("[privacy] reach %s 剔除 %d 个慢/不通 IP，保留 %d 个：%s", domain, len(bad), len(good), good)
 		}
 		for _, ip := range good {
 			if a.aghRewriteAdd(domain, ip) {

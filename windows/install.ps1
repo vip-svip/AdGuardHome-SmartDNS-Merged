@@ -128,7 +128,10 @@ if (Test-Path -LiteralPath $sdExe) {
             'rr-ttl-reply-max 300'
             ''
             '# AAAA / 双栈'
-            'force-AAAA-SOA yes'
+            '# 安卓侧写的是 force-AAAA-SOA yes（手机通常只有 IPv4，砍掉 AAAA 免得超时）；'
+            '# 这台机器反过来——IPv4 的 TCP 在出口被定向丢弃，IPv6 完整放行，'
+            '# 砍 AAAA 等于把唯一能走的路堵死，所以这里是 no。'
+            'force-AAAA-SOA no'
             'dualstack-ip-selection no'
             ''
             '# 面板'
@@ -140,14 +143,19 @@ if (Test-Path -LiteralPath $sdExe) {
 
     # 上游：加密优先，明文兜底。
     # 明文 53 是本机唯一能被投毒/劫持到的地方，所以排到最后；
-    # DoH 主机在程序内已钉死 IP，不依赖明文解析自己。
+    # DoH 主机在程序内已钉死地址（dohPinned），不依赖明文解析自己。
+    #
+    # 2026-12 实测：本机出口对 IPv4 的 TCP 做定向丢弃——110.242.68.66（百度）
+    # 的 80/443/22 全部 SYN 无响应，14.215.177.39（QQ）同样，只有 223.5.5.5
+    # 这类白名单能通；IPv6 完整放行。所以 dohPinned 钉的是 2400:3200::1 等
+    # IPv6 地址，这里的顺序也把阿里放在最前（实测 156~190ms 稳定 200）。
     $srv = Join-Path $sdDst 'servers.conf'
     if (-not (Test-Path -LiteralPath $srv)) {
         @(
             '# 上游服务器，一行一个：server <ip:port> / server <ip> / server https://host/dns-query / server tls://host'
-            '# 加密上游优先；明文只在加密全部失败时兜底',
-            'server https://doh.pub/dns-query'
+            '# 加密上游优先；明文只在加密全部失败时兜底'
             'server https://dns.alidns.com/dns-query'
+            'server https://doh.pub/dns-query'
             'server 223.5.5.5'
         ) | Set-Content -LiteralPath $srv -Encoding UTF8
     }

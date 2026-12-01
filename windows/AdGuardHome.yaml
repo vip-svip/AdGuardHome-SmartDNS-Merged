@@ -67,7 +67,7 @@ dns:
   # 返回的 0.0.0.0（黑洞式回复）强制转成 NXDOMAIN，log.snssdk.com 因此在
   # 红米上被判死（AGH 直查 rcode=3）。该字段保持为空，投毒由上游层解决。
   bogus_nxdomain: []
-  aaaa_disabled: true
+  aaaa_disabled: false
   enable_dnssec: false
   edns_client_subnet:
     custom_ip: ""
@@ -77,7 +77,7 @@ dns:
   handle_ddr: true
   ipset: []
   ipset_file: ""
-  bootstrap_prefer_ipv6: false
+  bootstrap_prefer_ipv6: true
   upstream_timeout: 4s
   private_networks: []
   use_private_ptr_resolvers: false
