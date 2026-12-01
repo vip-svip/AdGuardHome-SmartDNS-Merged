@@ -1,0 +1,178 @@
+﻿#requires -RunAsAdministrator
+<#
+  AdGuardHome + dnsjson —— Windows 版一键部署
+
+  做的事：
+    1. 把 exe / yaml / rules 拷到 C:\ProgramData\AGHMerged
+    2. 注册计划任务 AGHMerged-DNS（SYSTEM，开机触发），跑 daemon.ps1
+    3. 立刻拉起 dnsjson + AdGuardHome
+    4. 把活动网卡的 IPv4 DNS 指到 127.0.0.1，原值备份到 dns-backup.json
+    5. 刷 DNS 缓存并验证
+
+  卸载：同目录下 uninstall.ps1
+#>
+
+$ErrorActionPreference = 'Stop'
+
+$Src  = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = 'C:\ProgramData\AGHMerged'
+$TaskName = 'AGHMerged-DNS'
+
+function Step($msg) { Write-Host "[*] $msg" -ForegroundColor Cyan }
+function Ok($msg)   { Write-Host "[+] $msg" -ForegroundColor Green }
+function Warn($msg) { Write-Host "[!] $msg" -ForegroundColor Yellow }
+
+# ---------- 0. 前置检查 ----------
+Step '检查运行环境'
+
+# 计划任务固定用系统自带的 powershell.exe：
+#   - 路径永远存在，不随当前会话的 pwsh 安装位置变化
+#   - 本目录的 .ps1 全部保存为 UTF-8 with BOM，5.1 读中文注释不会乱码
+$psExe = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+if (-not (Test-Path -LiteralPath $psExe)) {
+    $psExe = 'powershell.exe'
+}
+
+
+foreach ($f in 'AdGuardHome.exe', 'dnsjson.exe', 'AdGuardHome.yaml') {
+    if (-not (Test-Path -LiteralPath (Join-Path $Src $f))) {
+        throw "安装包不完整，缺少 $f（应和本脚本同目录）"
+    }
+}
+
+# 53 端口被占就直接退出，否则装完也起不来
+$occupied = Get-NetTCPConnection -LocalPort 53 -State Listen -ErrorAction SilentlyContinue
+if ($occupied) {
+    $pid53 = ($occupied | Select-Object -First 1).OwningProcess
+    $name53 = (Get-Process -Id $pid53 -ErrorAction SilentlyContinue).ProcessName
+    throw "53 端口已被占用（PID $pid53 / $name53），先停掉再装。"
+}
+Ok '53 端口可用'
+
+# ---------- 1. 部署文件 ----------
+Step "部署到 $Root"
+New-Item -ItemType Directory -Force -Path $Root | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Root 'rules') | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $Root 'logs') | Out-Null
+
+# 老配置备份一份，便于回滚
+$oldYaml = Join-Path $Root 'AdGuardHome.yaml'
+if (Test-Path -LiteralPath $oldYaml) {
+    Copy-Item -LiteralPath $oldYaml -Destination (Join-Path $Root ('AdGuardHome.yaml.bak.' + (Get-Date -Format 'yyyyMMddHHmmss'))) -Force
+}
+
+Copy-Item -LiteralPath (Join-Path $Src 'AdGuardHome.exe') -Destination $Root -Force
+Copy-Item -LiteralPath (Join-Path $Src 'dnsjson.exe')   -Destination $Root -Force
+
+# yaml 里的 __RULES__ 换成实际路径（正斜杠，Go 在 Windows 上认）
+$rulesDir = ((Join-Path $Root 'rules') -replace '\\', '/')
+$yaml = Get-Content -LiteralPath (Join-Path $Src 'AdGuardHome.yaml') -Raw -Encoding UTF8
+$yaml = $yaml -replace '__RULES__', $rulesDir
+[IO.File]::WriteAllText((Join-Path $Root 'AdGuardHome.yaml'), $yaml, [Text.UTF8Encoding]::new($false))
+
+# 规则集
+$ruleSrc = Join-Path (Split-Path -Parent $Src) 'Adguardhome\rules'
+if (Test-Path -LiteralPath $ruleSrc) {
+    Copy-Item -Path (Join-Path $ruleSrc '*.txt') -Destination (Join-Path $Root 'rules') -Force
+    Ok "规则集已拷入：$((Get-ChildItem (Join-Path $Root 'rules') -Filter *.txt).Count) 个"
+} else {
+    Warn "没找到 $ruleSrc，规则集为空（功能不受影响，只是没广告规则）"
+}
+
+Copy-Item -LiteralPath (Join-Path $Src 'daemon.ps1')  -Destination $Root -Force
+Copy-Item -LiteralPath (Join-Path $Src 'uninstall.ps1') -Destination $Root -Force
+Ok '文件就位'
+
+# ---------- 2. 注册计划任务 ----------
+Step "注册计划任务 $TaskName"
+Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
+
+$action = New-ScheduledTaskAction -Execute $psExe `
+    -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + (Join-Path $Root 'daemon.ps1') + '"') `
+    -WorkingDirectory $Root
+$trigger = New-ScheduledTaskTrigger -AtStartup
+$principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+$settings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) `
+    -MultipleInstances IgnoreNew `
+    -StartWhenAvailable
+
+Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $trigger `
+    -Principal $principal -Settings $settings -Description 'AdGuardHome + dnsjson 本地 DNS，开机自启' | Out-Null
+Ok '计划任务已注册（SYSTEM / 开机触发 / 无限时长）'
+
+# ---------- 3. 立刻启动 ----------
+Step '启动 DNS 服务'
+& $psExe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $Root 'daemon.ps1') -Once
+
+$deadline = (Get-Date).AddSeconds(40)
+$listening = $false
+while ((Get-Date) -lt $deadline) {
+    if (Get-NetUDPEndpoint -LocalPort 53 -ErrorAction SilentlyContinue) { $listening = $true; break }
+    Start-Sleep -Seconds 1
+}
+if ($listening) { Ok 'AdGuardHome 已在 127.0.0.1:53 监听' }
+else { Warn '40 秒内没等到 53 监听，看 C:\ProgramData\AGHMerged\logs\daemon-*.log' }
+
+# ---------- 4. 接管网卡 DNS ----------
+Step '接管网卡 DNS'
+$backupFile = Join-Path $Root 'dns-backup.json'
+$backup = @()
+
+$adapters = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
+    $_.Status -eq 'Up' -and
+    -not $_.Virtual -and
+    $_.InterfaceDescription -notmatch 'Hyper-V|WSL|VirtualBox|VMware|TAP-|Loopback|VPN|Tailscale|WireGuard'
+}
+
+foreach ($a in $adapters) {
+    $v4 = (Get-DnsClientServerAddress -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).ServerAddresses
+    $dhcp = (Get-NetIPInterface -InterfaceIndex $a.ifIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue).Dhcp
+    $backup += [pscustomobject]@{
+        ifIndex = $a.ifIndex
+        name    = $a.Name
+        servers = @($v4)
+        dhcp    = [string]$dhcp
+    }
+    try {
+        Set-DnsClientServerAddress -InterfaceIndex $a.ifIndex -ServerAddresses '127.0.0.1' -ErrorAction Stop
+        Ok ("{0} (if{1}) → 127.0.0.1，原值: {2}" -f $a.Name, $a.ifIndex, (($v4 -join ',') -replace '^$', '(自动)'))
+    } catch {
+        Warn ("{0} 设置失败: {1}" -f $a.Name, $_.Exception.Message)
+    }
+}
+
+if ($backup.Count -gt 0) {
+    $backup | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $backupFile -Encoding UTF8
+    Ok "原 DNS 已备份到 $backupFile"
+} else {
+    Warn '没有找到可接管的物理网卡'
+}
+
+# ---------- 5. 刷缓存 + 验证 ----------
+Step '刷新 DNS 缓存并验证'
+& ipconfig /flushdns | Out-Null
+
+Start-Sleep -Seconds 2
+$probe = @('www.baidu.com', 'log.snssdk.com', 'www.bilibili.com')
+foreach ($h in $probe) {
+    try {
+        $r = Resolve-DnsName -Name $h -Server 127.0.0.1 -Type A -DnsOnly -ErrorAction Stop |
+             Where-Object { $_.IPAddress } | Select-Object -First 1
+        if ($r) { Ok ("{0} → {1}" -f $h, $r.IPAddress) }
+        else    { Warn "$h 无 A 记录" }
+    } catch {
+        Warn ("{0} 查询失败: {1}" -f $h, $_.Exception.Message)
+    }
+}
+
+Write-Host ''
+Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray
+Write-Host ' 部署完成' -ForegroundColor Green
+Write-Host ' 面板:   http://127.0.0.1:3000   （账号 root）' -ForegroundColor Gray
+Write-Host ' 数据:   C:\ProgramData\AGHMerged' -ForegroundColor Gray
+Write-Host ' 日志:   C:\ProgramData\AGHMerged\logs' -ForegroundColor Gray
+Write-Host ' 卸载:   powershell -ExecutionPolicy Bypass -File C:\ProgramData\AGHMerged\uninstall.ps1' -ForegroundColor Gray
+Write-Host '------------------------------------------------------------' -ForegroundColor DarkGray

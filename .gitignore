@@ -44,3 +44,9 @@ Adguardhome/bin/AdGuardHome-t*
 
 # ---- 凭据 ----
 .gh_token
+
+# ---- Windows 版 ----
+# 二进制不进仓库（AdGuardHome.exe 25MB、dnsjson.exe 7MB），用 windows\build.ps1 现编，
+# 或从 release 资产下载。脚本和配置照常跟踪。
+windows/*.exe
+windows/*.log
