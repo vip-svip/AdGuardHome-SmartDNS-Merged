@@ -111,6 +111,39 @@ powershell -ExecutionPolicy Bypass -File C:\ProgramData\AGHMerged\daemon.ps1 -On
 - **浏览器自己开 DoH 绕过**：Chrome/Edge 设置 → 隐私 → 关闭「使用安全 DNS」，
   否则浏览器直连自己的 DoH，不走本机 53。
 
+## SmartDNS（6080 面板）
+
+AGH 面板左侧那个「SmartDNS」按钮写死指向 `http://127.0.0.1:6080`（在 `AdGuardHome.exe` 的 HTML 里，`id=smartdns_ui`）。安卓版那套是 aarch64 的 C 程序 + `lib/smartdns_ui.so` 插件，Windows 上既编不出也加载不了，所以用 Go 重写了一版，对外接口和前端契约完全对齐。
+
+- DNS：`127.0.0.1:6053`（UDP + TCP），上游 `127.0.0.1:6055`（dnsjson）
+- Web：`127.0.0.1:6080`，账号 `root` / `root`
+- 源码：`smartdns-go/`
+  - `main.go` 启动 / 配置 / 生命周期
+  - `dns.go` 报文解析、并发多上游取最快、TTL 缓存 30–3600s
+  - `stats.go` 内存统计（total / cached / blocked / top / hourly / daily），60 秒落盘 `stats.json`
+  - `api.go` 全部 REST 接口
+  - `ws.go` `/api/stats/metrics` 实时指标 WebSocket（手写握手和帧，无外部依赖）
+  - `static.go` Next 静态导出的路由 fallback（原文件 → `.html` → `/index.html`）
+- 前端：直接复用 `../Adguardhome/smartdns/usr/share/smartdns/wwwroot`，和手机版 1:1
+
+进程链路：`53(AGH) → 6053(smartdns) → 6055(dnsjson) → DoH`
+
+排错：
+
+```powershell
+# 6080 有没有人听
+Get-NetTCPConnection -LocalPort 6080 -State Listen
+# 运行日志（daemon 拉起时没重定向，这条只对手动前台启动有效）
+Get-Content C:\ProgramData\AGHMerged\smartdns\run.err.log -Tail 20
+# 接口冒烟
+Invoke-WebRequest http://127.0.0.1:6080/api/stats/hourly-query-count -UseBasicParsing
+```
+
+两个坑：
+
+1. Windows 的 `nslookup` 不支持 `-port`，测 6053 必须自己拼 UDP 包，否则请求其实打到了 53，看着"通了"统计全是 0。
+2. 前端 `server.fetch` 自己会包一层 `{data: body}`，后端接口**不能**再包一层 `data`，否则页面取字段拿到 undefined，直接白屏 `Application error`。
+
 ## 卸载
 
 ```powershell

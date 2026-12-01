@@ -83,6 +83,45 @@ Copy-Item -LiteralPath (Join-Path $Src 'daemon.ps1')  -Destination $Root -Force
 Copy-Item -LiteralPath (Join-Path $Src 'uninstall.ps1') -Destination $Root -Force
 Ok '文件就位'
 
+# ---------- 1.5 SmartDNS（面板 6080，AGH 面板左侧那个入口）----------
+$sdExe = Join-Path $Src 'smartdns.exe'
+if (Test-Path -LiteralPath $sdExe) {
+    Step '部署 SmartDNS（127.0.0.1:6053 / 面板 6080）'
+    $sdDst = Join-Path $Root 'smartdns'
+    New-Item -ItemType Directory -Force -Path $sdDst | Out-Null
+    Copy-Item -LiteralPath $sdExe -Destination $sdDst -Force
+
+    # 前端静态资源直接复用仓库里安卓版的 wwwroot，保证 UI 和手机版 1:1
+    $webSrc = Join-Path (Split-Path -Parent $Src) 'Adguardhome\smartdns\usr\share\smartdns\wwwroot'
+    if (Test-Path -LiteralPath $webSrc) {
+        $webDst = Join-Path $sdDst 'wwwroot'
+        if (Test-Path -LiteralPath $webDst) { Remove-Item -LiteralPath $webDst -Recurse -Force }
+        Copy-Item -LiteralPath $webSrc -Destination $webDst -Recurse -Force
+        $n = (Get-ChildItem -LiteralPath $webDst -Recurse -File -ErrorAction SilentlyContinue).Count
+        Ok "面板资源已拷入：$n 个文件"
+    } else {
+        Warn "没找到 $webSrc，6080 打开会是 404"
+    }
+
+    # 面板账号：默认 root/root，已存在就不覆盖
+    $conf = Join-Path $sdDst 'smartdns.conf'
+    if (-not (Test-Path -LiteralPath $conf)) {
+        @(
+            'smartdns-ui.user=root'
+            'smartdns-ui.password=root'
+            'smartdns-log.level=info'
+        ) | Set-Content -LiteralPath $conf -Encoding UTF8
+    }
+    # 上游：指向 dnsjson 的 6055
+    $srv = Join-Path $sdDst 'servers.conf'
+    if (-not (Test-Path -LiteralPath $srv)) {
+        'server 127.0.0.1:6055' | Set-Content -LiteralPath $srv -Encoding UTF8
+    }
+    Ok 'SmartDNS 就位（DNS :6053 / Web :6080 / root:root）'
+} else {
+    Warn "没找到 smartdns.exe，跳过 SmartDNS（AGH 面板的 SmartDNS 按钮会打不开）"
+}
+
 # ---------- 2. 注册计划任务 ----------
 Step "注册计划任务 $TaskName"
 Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
