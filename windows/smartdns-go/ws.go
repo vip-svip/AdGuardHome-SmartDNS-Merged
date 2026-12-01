@@ -113,6 +113,8 @@ func (a *App) serveMetricsWS(w http.ResponseWriter, r *http.Request) {
 				"qps":                  qps,
 				"cache_hit_rate":       round1(pct),
 				"cache_number":         a.cache.Len(),
+				// 前端用它显示人可读的占用（size2str），不给就退化成 "NaN PB"
+				"cache_memory_size": a.cache.Len() * 128,
 				"avg_query_time":       0,
 				"is_metrics_suspended": false,
 				"timestamp":            time.Now().UnixMilli(),
