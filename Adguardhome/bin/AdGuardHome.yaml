@@ -21,8 +21,8 @@ language: ""
 theme: auto
 dns:
   bind_hosts:
-    - 0.0.0.0
-  port: 44590
+    - 127.0.0.1
+  port: 44781
   anonymize_client_ip: false
   ratelimit: 0
   ratelimit_subnet_len_ipv4: 24
@@ -36,14 +36,9 @@ dns:
     - 119.28.28.28
     - 2400:7fc0:849e:200::4
     - 2404:c2c0:85d8:901::4
-  fallback_dns:
-    - https://101.226.4.6/dns-query
-    - https://218.30.118.6/dns-query
-    - https://123.125.81.6/dns-query
-    - https://223.6.6.6/dns-query
-    - https://120.53.53.53/dns-query
+  fallback_dns: []
   upstream_mode: load_balance
-  fastest_timeout: 1s
+  fastest_timeout: 5s
   allowed_clients: []
   disallowed_clients: []
   blocked_hosts:
@@ -72,7 +67,7 @@ dns:
   ipset: []
   ipset_file: ""
   bootstrap_prefer_ipv6: false
-  upstream_timeout: 2s
+  upstream_timeout: 4s
   private_networks: []
   use_private_ptr_resolvers: false
   local_ptr_upstreams: []
@@ -105,7 +100,7 @@ querylog:
   size_memory: 1000
   enabled: true
   ignored_enabled: false
-  file_enabled: true
+  file_enabled: false
 statistics:
   dir_path: ""
   ignored: []
@@ -114,17 +109,69 @@ statistics:
   ignored_enabled: false
 filters:
   - enabled: true
-    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_11.txt
-    name: Malicious URL Blocklist (URLHaus)
-    id: 1735560833
-  - enabled: true
-    url: https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt
-    name: OISD
-    id: 1794707198
-  - enabled: true
     url: /data/adb/modules/AdGuardHome/hosts/hosts
     name: 本地hosts
     id: 1794707201
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/拦截列表.txt
+    name: 拦截列表
+    id: 1795044869
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/色情网站.txt
+    name: 色情网站
+    id: 1795413140
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/水印.txt
+    name: 奶酪 网页水印过滤规则
+    id: 1795413141
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/反诈.txt
+    name: 反诈
+    id: 1795413142
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/反诈类.txt
+    name: 反诈类
+    id: 1795413143
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/反诈和广告.txt
+    name: 反诈和广告
+    id: 1795413144
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/NoAppDownload.txt
+    name: NoAppDownload
+    id: 1795413145
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/adaway_hosts.txt
+    name: adaway_hosts
+    id: 1795413146
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/antiadblockfilters.txt
+    name: Adblock Warning Removal List
+    id: 1795413147
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/应用隐私.txt
+    name: 应用隐私
+    id: 1795414703
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/运营商追踪.txt
+    name: 运营商追踪
+    id: 1795414704
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/反诈上报.txt
+    name: 反诈上报
+    id: 1795414705
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/腾讯广告.txt
+    name: 腾讯广告
+    id: 1795594386
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/基站WiFi隐私.txt
+    name: 基站WiFi隐私
+    id: 1795594387
+  - enabled: true
+    url: /data/adb/modules/AdGuardHome/rules/脚本拦截.txt
+    name: List 1795603981
+    id: 1795603981
 whitelist_filters:
   - enabled: true
     url: /data/adb/modules/AdGuardHome/rules/myallow.txt
@@ -1418,12 +1465,73 @@ filtering:
   blocking_mode: nxdomain
   parental_block_host: family-block.dns.adguard.com
   safebrowsing_block_host: standard-block.dns.adguard.com
-  rewrites: []
+  rewrites:
+    - domain: github.com
+      answer: 140.82.112.3
+      enabled: true
+    - domain: github.com
+      answer: 20.27.177.113
+      enabled: true
+    - domain: api.github.com
+      answer: 20.205.243.166
+      enabled: true
+    - domain: api.github.com
+      answer: 140.82.112.3
+      enabled: true
+    - domain: gist.github.com
+      answer: 20.205.243.166
+      enabled: true
+    - domain: gist.github.com
+      answer: 140.82.112.3
+      enabled: true
+    - domain: codeload.github.com
+      answer: 20.205.243.166
+      enabled: true
+    - domain: codeload.github.com
+      answer: 140.82.112.3
+      enabled: true
+    - domain: github.global.ssl.fastly.net
+      answer: 151.101.1.6
+      enabled: true
+    - domain: github.global.ssl.fastly.net
+      answer: 151.101.65.6
+      enabled: true
+    - domain: raw.githubusercontent.com
+      answer: 185.199.111.133
+      enabled: true
+    - domain: raw.githubusercontent.com
+      answer: 185.199.108.133
+      enabled: true
+    - domain: raw.githubusercontent.com
+      answer: 185.199.109.133
+      enabled: true
+    - domain: raw.githubusercontent.com
+      answer: 185.199.110.133
+      enabled: true
+    - domain: objects.githubusercontent.com
+      answer: 185.199.111.133
+      enabled: true
+    - domain: objects.githubusercontent.com
+      answer: 185.199.108.133
+      enabled: true
+    - domain: gist.githubusercontent.com
+      answer: 185.199.111.133
+      enabled: true
+    - domain: gist.githubusercontent.com
+      answer: 185.199.108.133
+      enabled: true
+    - domain: avatars.githubusercontent.com
+      answer: 185.199.111.133
+      enabled: true
+    - domain: avatars.githubusercontent.com
+      answer: 185.199.108.133
+      enabled: true
   safe_fs_patterns:
     - /data/adb/agh/bin/data/userfilters/*
     - /data/adb/modules/AdGuardHome/rules/*
     - /data/adb/modules/AdGuardHome/rules/subscriptions/*
     - /data/adb/modules/AdGuardHome/*
+    - /data/adb/modules/AdGuardHome/hosts/*
     - /data/adb/agh/bin/data/filters/*
     - /sdcard/Download/*
     - /sdcard/*
@@ -1440,7 +1548,21 @@ filtering:
   parental_enabled: false
   safebrowsing_enabled: false
   protection_enabled: true
-
+sni_filter:
+  ports:
+    - 80
+    - 443
+    - 8443
+    - 2053
+    - 2054
+    - 2083
+    - 2087
+    - 2089
+    - 2091
+    - 2096
+    - 2480
+  queue_num: 7
+  drop_quic: true
 clients:
   runtime_sources:
     whois: true

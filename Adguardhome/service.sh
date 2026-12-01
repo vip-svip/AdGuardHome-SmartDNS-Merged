@@ -1143,6 +1143,24 @@ start_helper "$SCRIPT_DIR/ModuleMOD.sh"
 start_helper "$SCRIPT_DIR/NoAdsService.sh"
 start_helper "$SCRIPT_DIR/ProxyConfig.sh"
 
+# ---------------------------------------------------------------
+# dnsjson：干净 DoH 通道（GET + accept: application/dns-json）
+# 出境 UDP/TCP 53 被出口全量改写，POST wire 形态 DoH 也被连接级注入，
+# 只有 doh.pub 的 GET+json 形态返回真值。dnsjson 把本地 wire 查询转成
+# GET 请求转发，并对已知投毒网段做过滤，监听 127.0.0.1:6055 供 SmartDNS 当上游。
+# ---------------------------------------------------------------
+if [ -x "$BIN_DIR/dnsjson" ]; then
+    if ! pgrep -f "$BIN_DIR/dnsjson" >/dev/null 2>&1; then
+        setsid "$BIN_DIR/dnsjson" -listen 127.0.0.1:6055 </dev/null >>"$AGH_DIR/dnsjson.log" 2>&1 &
+        sleep 1
+        if pgrep -f "$BIN_DIR/dnsjson" >/dev/null 2>&1; then
+            [ "$lang" = "zh" ] && log "dnsjson 已启动（127.0.0.1:6055）。" || log "dnsjson started on 127.0.0.1:6055."
+        else
+            [ "$lang" = "zh" ] && log "[WARN] dnsjson 启动失败，见 $AGH_DIR/dnsjson.log" || log "[WARN] dnsjson failed to start, see $AGH_DIR/dnsjson.log"
+        fi
+    fi
+fi
+
 # 执行脚本防篡改保护
 #
 # 只锁「不该被就地修改」的脚本，不锁 service.sh / customize.sh：
@@ -1184,6 +1202,28 @@ if [ "$_boot_built" = "1" ]; then
     log "[BOOT] SNI/QUIC 链已确定性重建完成（11 条 NFQUEUE）。"
 else
     log "[WARN] [BOOT] 40 秒内未建成 SNI 链，交由守护自愈。"
+fi
+
+# ---- 开机确定性重建：DNS REDIRECT 链 ----
+# --sni-force 只建 SNI/QUIC 链，不建 DNS REDIRECT。实测开机后 ADGUARDB
+# 常常只剩 RETURN 规则、没有 REDIRECT，此时系统 DNS 直连出口被投毒，
+# 表现为整机解析极慢或打不开。这里在 AGH 就绪后强制跑一次 --once 全量建链。
+# 注意：不能只看 pidof——AGH 若因 sessions.db 首次打开超时 fatal 退出，
+# 该条件不满足会直接跳过，导致 REDIRECT 永久缺失（守护循环只重建 SNI）。
+# 改为最多等 30s，无论 AGH 是否已在，都先把 REDIRECT 链建好。
+_rd_t=0
+while [ "$_rd_t" -lt 30 ] && ! pidof AdGuardHome >/dev/null 2>&1; do
+    sleep 2
+    _rd_t=$((_rd_t + 2))
+done
+if [ -f "$SCRIPT_DIR/iptables.sh" ]; then
+    sh "$SCRIPT_DIR/iptables.sh" --once >/dev/null 2>&1
+    sleep 6
+    if iptables -t nat -S ADGUARDB 2>/dev/null | grep -q 'REDIRECT --to-ports'; then
+        log "[BOOT] DNS REDIRECT 链已确定性重建。"
+    else
+        log "[WARN] [BOOT] DNS REDIRECT 链未建成，交由守护自愈。"
+    fi
 fi
 
 exit 0
