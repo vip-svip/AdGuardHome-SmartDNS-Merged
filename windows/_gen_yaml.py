@@ -6,8 +6,8 @@ Android 和 Windows 用的都是同一份魔改 AGH，配置项完全一致，�
 
   1. 监听地址：Android 用 127.0.0.1 + 高位端口（netd 会 REDIRECT 过来），
      Windows 直接占 53（网卡 DNS 指过来），面板改 127.0.0.1:3000。
-  2. 上游：Android 是 dnsjson(6055) + smartdns(6053)；Windows 没有 smartdns，
-     直接 dnsjson(6055) + 阿里/腾讯明文，upstream_mode 用 parallel。
+  2. 上游：两边一致，都是 smartdns(6053) —— Windows 侧由 smartdns-go 提供同名组件，
+     它再转发给 dnsjson(6055)。明文公共 DNS 只放 fallback 兜底。
   3. filters 路径：Android 是 /data/adb/... ，Windows 用 __RULES__ 占位，
      安装脚本替换成实际 rules 目录。
   4. sni_filter：Android 靠 NFQUEUE，Windows 没有 netfilter，整段删掉。
@@ -35,18 +35,12 @@ if newblock == block:
     sys.exit("dns.port 未替换")
 src = src[: m.start(1)] + newblock + src[m.end(1) :]
 
-# 3. 上游：只留 dnsjson
+# 3. 上游：保持 Android 的 smartdns(6053)。Windows 侧由 windows/smartdns-go
+#    编译出的 smartdns.exe 在 6053 提供同一套接口，它再转发给 dnsjson(6055)。
 #    本机网络实测明文 53 会被中间人伪造（连 8.8.8.8 / 223.5.5.5 都能返回假地址），
 #    所以明文公共 DNS 不能当主上游，只能放 fallback 兜底。
-old_up = """  upstream_dns:
-    - 127.0.0.1:6053
-"""
-new_up = """  upstream_dns:
-    - 127.0.0.1:6055
-"""
-if old_up not in src:
-    sys.exit("upstream_dns 段与预期不符")
-src = src.replace(old_up, new_up, 1)
+if "    - 127.0.0.1:6053" not in src:
+    sys.exit("upstream_dns 段与预期不符（应指向 6053）")
 
 # 3b. 明文兜底：dnsjson 全挂时才用
 if "  fallback_dns: []" not in src:
@@ -60,7 +54,7 @@ src = src.replace(
 # 3c. AAAA：本机 IPv6 半通，浏览器撞 AAAA 会先超时再回退，直接禁掉更顺
 src = src.replace("  aaaa_disabled: false", "  aaaa_disabled: true", 1)
 
-# 4. 上游模式：Windows 无 smartdns，用并行取最快应答
+# 4. 上游模式：Windows 也走 smartdns，用并行取最快应答（与 Android 一致）
 src = src.replace("  upstream_mode: load_balance", "  upstream_mode: parallel", 1)
 
 # 5. filters 路径

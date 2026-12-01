@@ -59,6 +59,20 @@ function Start-Agh {
         -WorkingDirectory $Root -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
 }
 
+# smartdns：127.0.0.1:6053 对外，转发给 6055，并自带 6080 的 Web 界面
+function Start-SmartDNS {
+    if (Running 'smartdns') { return }
+    $dir = Join-Path $Root 'smartdns'
+    if (-not (Test-Path -LiteralPath (Join-Path $dir 'smartdns.exe'))) {
+        Log 'smartdns.exe 不存在，跳过'
+        return
+    }
+    Log 'smartdns 未运行，拉起'
+    Start-Process -FilePath (Join-Path $dir 'smartdns.exe') `
+        -ArgumentList '-data', $dir `
+        -WorkingDirectory $dir -WindowStyle Hidden -ErrorAction SilentlyContinue | Out-Null
+}
+
 # 网卡 DNS 必须一直指向 127.0.0.1；DHCP 续约、切网、VPN 上下线都会冲掉
 function Ensure-Dns {
     $adapters = Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object {
@@ -99,6 +113,7 @@ Log '=== daemon 启动 ==='
 do {
     try {
         Start-Dnsjson
+        Start-SmartDNS
         Start-Agh
         Ensure-Dns
         Trim-Log
