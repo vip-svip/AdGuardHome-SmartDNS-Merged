@@ -27,7 +27,7 @@ import s from './Privacy.module.pcss';
 
 const ENDPOINT = 'http://127.0.0.1:6081/cgi-bin/privacy';
 
-const KEYS = ['dns', 'vpn', 'ip', 'ntp', 'dhcp', 'smb', 'tcp', 'snmp', 'fuzz'] as const;
+const KEYS = ['dns', 'vpn', 'ip', 'ntp', 'dhcp', 'smb', 'tcp', 'snmp', 'fuzz', 'reach'] as const;
 
 type PrivacyKey = (typeof KEYS)[number];
 type PrivacyState = Record<PrivacyKey, boolean>;
@@ -80,6 +80,11 @@ const ITEMS: Item[] = [
         title: '模糊 IP 地址',
         desc: '屏蔽 ICMP 时间戳与地址掩码回应；IPv6 隐私扩展与 TTL 归一化按内核能力启用，实际结果写入 privacy_post.log。',
     },
+    {
+        key: 'reach',
+        title: '直连可达',
+        desc: '把被投毒的域名钉到实测可连的真实 IP（只改解析结果，出口不变、不走代理）。开启后 github 等站点直接可开；域名到 IP 的对照表在 /data/adb/agh/reach.map，可自行增减。',
+    },
 ];
 
 const CHECKS = [
@@ -89,10 +94,10 @@ const CHECKS = [
     { label: '综合检测', url: 'https://browserleaks.com/ip' },
 ];
 
-/** 读不到 conf 时的兜底：网络层八项全开，模糊 IP 默认关（它改 sysctl，不该默认执行）。 */
+/** 读不到 conf 时的兜底：网络层八项全开，模糊 IP / 直连可达默认关（都改系统侧，不该默认执行）。 */
 const defaults = (): PrivacyState =>
     KEYS.reduce((acc, k) => {
-        acc[k] = k !== 'fuzz';
+        acc[k] = k !== 'fuzz' && k !== 'reach';
 
         return acc;
     }, {} as PrivacyState);

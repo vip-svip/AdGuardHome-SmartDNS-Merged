@@ -1,7 +1,7 @@
 id=AdGuardHome
 name=Ad Guard Home For Android
-version=20261222
-versionCode=2026122201
+version=20261223
+versionCode=2026122301
 updateJson=https://raw.githubusercontent.com/vip-svip/AdGuardHome-SmartDNS-Merged/main/update.json
 author=vip-svip
-description=AdGuardHome + SmartDNS 合并模块。隐私页 v4：9 键白名单（含「模糊 IP 地址」），一个开关 = 一次单键提交，后端进程锁包住读改写，并发连点不丢更新、不互相覆盖，值未变不写盘；探测类 DROP 前移到 raw 表（早于 conntrack/NAT REDIRECT）；修正 raw_apply 命令展开缺漏导致的规则空挂，补齐 IPv6 兜底分支的全部开关规则；ICMP 探测不再硬编码成功、v6 不再挂无效 ICMPv4 类型、v4 filter 去掉恒失败的 ::1 规则（避免每次 apply 都掉进兜底路径）。
+description=AdGuardHome + SmartDNS 合并模块。隐私页 v4.2：新增第 10 键「直连可达」——真机诊断确认本机所有 DNS 应答（含国内 DoH）被运营商改写（google→Facebook 段、youtube→69.171.235.22、wikipedia→2001::1），开关开启后把域名钉到实测可连的真实 IP（只改解析结果，出口不变、不走代理），映射表 /data/adb/agh/reach.map 可自增；沿用 9 键单键提交 + 双锁并发模型与 raw 表前置拦截。

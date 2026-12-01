@@ -1,6 +1,6 @@
 {
-  "version": "20261222",
-  "versionCode": 2026122201,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261222/AGH_v20261222.zip",
-  "changelog": "[20261222] 隐私页 v4.1：开关改回源码语义——一个开关 = 一次单键原子提交。CGI 拆双锁（LK 毫秒级读改写 / ALOCK apply 串行并合，死锁按 pid 判活、正常路径不强清），删除 .privacy_resp 缓存与 privacy.html 内联改写，GET 直读 conf；开机幂等加链存在性检查，重启后规则自动重建；service.sh 的 _privacy_cgi 增加模块内副本回退。前端删掉排队与整表回校，只回校本键。真机 sky2/PJD110 验证：三单键并发全落盘、连点四个全落盘、锁无残留、全开 filter4=13 raw4=13 filter6=13 raw6=11。"
+  "version": "20261223",
+  "versionCode": 2026122301,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261223/AGH_v20261223.zip",
+  "changelog": "[20261223] 隐私页 v4.2：新增第 10 键「直连可达」。真机诊断（sky2 + Windows 双机对照）确认本机所有 DNS 应答被运营商改写：www.google.com -> 185.45.5.35 / 104.244.42.197（Twitter 段），www.youtube.com -> 69.171.235.22（Facebook 段）+ 2001::1，www.wikipedia.org -> 2001::1；连国内 DoH 1.12.12.12 / 223.5.5.5 也返回同样毒值。开关开启后，reach-sync.sh 按 /data/adb/agh/reach.map 对每个 IP 做 TCP 443 探活，只把连得通的真实 IP 写成 smartdns 静态 address 映射，绕开污染应答；TCP/UDP 出口不变，无隧道、无中转、不走代理。开机自动重建，映射无变化不重启 SmartDNS。实测 sky2 开启后 github.com 200（20.27.177.113）、api.github.com 301、baidu 200。"
 }

@@ -1107,7 +1107,7 @@ _privacy_cgi="$SCRIPT_DIR/webui/cgi-bin/privacy"
 # 认为已应用，开机一条隐私规则都不建。
 [ -f "$_privacy_cgi" ] || _privacy_cgi="$ADGPATH/scripts/webui/cgi-bin/privacy"
 if [ -f "$_privacy_cgi" ]; then
-    [ -f "$AGH_DIR/privacy.conf" ] || printf 'dns=1\nvpn=1\nip=1\nntp=1\ndhcp=1\nsmb=1\ntcp=1\nsnmp=1\nfuzz=0\n' > "$AGH_DIR/privacy.conf" 2>/dev/null
+    [ -f "$AGH_DIR/privacy.conf" ] || printf 'dns=1\nvpn=1\nip=1\nntp=1\ndhcp=1\nsmb=1\ntcp=1\nsnmp=1\nfuzz=0\nreach=0\n' > "$AGH_DIR/privacy.conf" 2>/dev/null
     sh "$_privacy_cgi" --apply >/dev/null 2>&1 &
 fi
 # VPN DNS 共存：把 AGH 端口注入常见 VPN / 内核代理的 nameserver，

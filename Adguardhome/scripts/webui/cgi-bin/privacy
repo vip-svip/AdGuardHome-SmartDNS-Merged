@@ -33,8 +33,22 @@
 #   - 屏蔽 ICMP timestamp(13) / address-mask(17)：这两类回应会泄露时钟偏差与子网结构
 #   - TTL 归一化到 64：抹掉跳数与 OS 指纹，弱化 IP 归属推断
 #
-# GET  -> {"dns":1,...,"snmp":1,"fuzz":0,"applied":1}
-# POST -> body: dns=1&vpn=0&ip=1&ntp=1&...&fuzz=1
+#
+# v4.2 新增：第 10 个开关 reach「直连可达」
+#   需求原话：「网站不能让我被墙，让我能打开网站」，且明确不要代理。
+#   真机诊断结论（sky2 + Windows 双机对照，同一南阳出口）：
+#     所有 DNS 查询（含国内 DoH 1.12.12.12 / 223.5.5.5）都被运营商改写：
+#       www.google.com     -> 185.45.5.35 / 104.244.42.197（Twitter 段）
+#       www.youtube.com    -> 69.171.235.22（Facebook 段）+ 2001::1
+#       www.wikipedia.org  -> 2001::1
+#     即：不是被墙，是解析结果被投毒；客户端拿着毒 IP 连 5 秒超时。
+#   reach 的做法（非代理）：把「域名 → 实测可连的真实 IP」写成 smartdns 静态
+#   address 映射，绕开投毒应答。TCP/UDP 全部照旧直连，无隧道、无中转。
+#   映射表 /data/adb/agh/reach.map，由 scripts/reach-sync.sh 探活后生成
+#   smartdns/etc/smartdns/reach.conf。
+#
+# GET  -> {"dns":1,...,"fuzz":0,"reach":0,"applied":1}
+# POST -> body: dns=1&vpn=0&ip=1&ntp=1&...&fuzz=1&reach=1
 # CLI  -> sh privacy --apply     (开机/守护调用，只建规则)
 #         sh privacy --refresh   (后台刷新并写缓存)
 #         sh privacy --force     (无条件重建规则，排查用)
@@ -65,9 +79,9 @@ cors() {
     printf '\r\n'
 }
 
-# 一次 awk 解析全部键（9 键）
+# 一次 awk 解析全部键（10 键）
 load_conf() {
-    DNS=1; VPN=1; IP=1; NTP=1; DHCP=1; SMB=1; TCP=1; SNMP=1; FUZZ=0
+    DNS=1; VPN=1; IP=1; NTP=1; DHCP=1; SMB=1; TCP=1; SNMP=1; FUZZ=0; REACH=0
     [ -f "$CONF" ] || return 0
     _kv=$(awk -F= '
         {
@@ -77,7 +91,7 @@ load_conf() {
             if (v != "0" && v != "1") next
             if (k == "dns" || k == "vpn" || k == "ip" ||
                 k == "ntp" || k == "dhcp" || k == "smb" || k == "tcp" ||
-                k == "snmp" || k == "fuzz")
+                k == "snmp" || k == "fuzz" || k == "reach")
                 printf "%s=%s\n", toupper(k), v
         }' "$CONF" 2>/dev/null)
     eval "$_kv" 2>/dev/null
@@ -86,8 +100,8 @@ load_conf() {
 
 save_conf() {
     _tmp="$CONF.tmp.$$"
-    printf 'dns=%s\nvpn=%s\nip=%s\nntp=%s\ndhcp=%s\nsmb=%s\ntcp=%s\nsnmp=%s\nfuzz=%s\n' \
-        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" > "$_tmp" 2>/dev/null \
+    printf 'dns=%s\nvpn=%s\nip=%s\nntp=%s\ndhcp=%s\nsmb=%s\ntcp=%s\nsnmp=%s\nfuzz=%s\nreach=%s\n' \
+        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH" > "$_tmp" 2>/dev/null \
         && chmod 644 "$_tmp" 2>/dev/null \
         && mv -f "$_tmp" "$CONF" 2>/dev/null \
         || rm -f "$_tmp" 2>/dev/null
@@ -103,8 +117,8 @@ HTML="${0%/*}/../privacy.html"
 #   实时从 conf 生成，文件本体不需要也不应该被写。
 
 state_write() {
-    _json=$(printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}' \
-        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ")
+    _json=$(printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"reach":%s,"applied":1}' \
+        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH")
     # 固定 tmp 名在并发下会互相覆盖，必须带 pid
     printf '%s\n' "$_json" > "$STATE.tmp.$$" 2>/dev/null && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
 }
@@ -249,8 +263,28 @@ fuzz_apply() {
     return 0
 }
 
+# ---- 直连可达（reach）----
+# 非代理方案：只把「域名 → 实测可连 IP」写成 smartdns 静态地址映射，
+# 绕开运营商对 DNS 应答的投毒。TCP/UDP 出口不变。
+REACH_SYNC=/data/adb/agh/scripts/reach-sync.sh
+[ -f "$REACH_SYNC" ] || REACH_SYNC=/data/adb/modules/AdGuardHome/scripts/reach-sync.sh
+reach_apply() {
+    [ -f "$REACH_SYNC" ] || return 0
+    if [ "$REACH" = "1" ]; then
+        sh "$REACH_SYNC" --quiet >/dev/null 2>&1
+        _rc=$?
+        _n=$(grep -c '^address ' /data/adb/agh/smartdns/etc/smartdns/reach.conf 2>/dev/null)
+        [ -n "$_n" ] || _n=0
+        echo "$(date +%T) reach=1 sync rc=$_rc rules=$_n" >> /data/adb/agh/privacy_post.log 2>/dev/null
+    else
+        sh "$REACH_SYNC" --clear --quiet >/dev/null 2>&1
+        echo "$(date +%T) reach=0 map cleared" >> /data/adb/agh/privacy_post.log 2>/dev/null
+    fi
+    return 0
+}
+
 apply() {
-    _sig="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+    _sig="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ reach=$REACH"
     if [ -f "$STAMP" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$_sig" ] \
        && ipt -C OUTPUT -j $CHAIN 2>/dev/null \
        && ipt -t raw -C OUTPUT -j $RAWC 2>/dev/null; then
@@ -364,6 +398,9 @@ apply() {
     # ---------- 模糊 IP ----------
     fuzz_apply
 
+    # ---------- 直连可达映射（会自己判断是否需要重启 smartdns） ----------
+    reach_apply
+
     # ---------- 自检：两条链实际挂了几条规则，写进日志 ----------
     # 0 条 = 规则没灌进去（内核缺模块 / restore 失败）。以前这里静默，
     # 表现就是「开关是开的、什么都没拦住」，现在一眼可见。
@@ -418,7 +455,7 @@ _apply_converge() {
     while [ "$_r" -lt 4 ]; do
         _r=$((_r+1))
         load_conf
-        _s="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+        _s="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ reach=$REACH"
         # 「不用重建」必须同时满足：签名一致 **且两条链真的还挂着**。
         # 只看签名是错的：重启后内核规则表清空、STAMP 文件还在，
         # 单看签名就会判定「已应用」而直接退出 —— 开机一条规则都没建。
@@ -429,8 +466,8 @@ _apply_converge() {
         fi
         apply
         load_conf
-        [ "$(printf 'dns=%s vpn=%s ip=%s ntp=%s dhcp=%s smb=%s tcp=%s snmp=%s fuzz=%s' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ")" = "$_s" ] && break
+        [ "$(printf 'dns=%s vpn=%s ip=%s ntp=%s dhcp=%s smb=%s tcp=%s snmp=%s fuzz=%s reach=%s' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH")" = "$_s" ] && break
     done
     _lock_drop "$ALOCK"
     return 0
@@ -463,8 +500,8 @@ case "$QUERY_STRING" in
         load_conf
         printf 'Content-Type: text/javascript; charset=utf-8\r\n'
         printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n\r\n'
-        printf 'window.__AGH_PRIV={"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s};\n' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
+        printf 'window.__AGH_PRIV={"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"reach":%s};\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH"
         exit 0
         ;;
 esac
@@ -489,10 +526,10 @@ case "$REQUEST_METHOD" in
             body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
         fi
 
-        # 白名单 9 键：只认这 9 个，其余一律丢弃，绝不进 eval
+        # 白名单 10 键：只认这 10 个，其余一律丢弃，绝不进 eval
         _pv=$(printf '%s' "$body" | tr '&' '\n' | awk -F= '
             BEGIN { ok["dns"]=1;ok["vpn"]=1;ok["ip"]=1;ok["ntp"]=1;ok["dhcp"]=1;
-                    ok["smb"]=1;ok["tcp"]=1;ok["snmp"]=1;ok["fuzz"]=1 }
+                    ok["smb"]=1;ok["tcp"]=1;ok["snmp"]=1;ok["fuzz"]=1;ok["reach"]=1 }
             {
                 k=tolower($1); gsub(/[ \t\r]/,"",k);
                 v=$2; gsub(/[ \t\r]/,"",v); sub(/[#;].*/,"",v);
@@ -502,7 +539,7 @@ case "$REQUEST_METHOD" in
         # ===== 阶段 1：极短临界区，只做「读 → 合并本次提交的键 → 原子写」 =====
         if _lock_try "$LK" 500; then
             load_conf
-            _disk="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+            _disk="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ reach=$REACH"
             if [ -z "$_pv" ]; then
                 # 没有任何合法键 = 不是状态写入，只确保规则在位
                 _want="$_disk"; _changed=0
@@ -520,7 +557,8 @@ case "$REQUEST_METHOD" in
                 case "$TCP"  in 0|1) ;; *) TCP=1  ;; esac
                 case "$SNMP" in 0|1) ;; *) SNMP=1 ;; esac
                 case "$FUZZ" in 0|1) ;; *) FUZZ=0 ;; esac
-                _want="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+                case "$REACH" in 0|1) ;; *) REACH=0 ;; esac
+                _want="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ reach=$REACH"
                 _changed=0
                 [ "$_want" != "$_disk" ] && _changed=1
                 echo "$(date +%T) body=[$body] disk=[$_disk] want=[$_want] changed=$_changed" \
@@ -544,15 +582,15 @@ case "$REQUEST_METHOD" in
         load_conf
         state_write
         cors
-        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}\n' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
+        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"reach":%s,"applied":1}\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH"
         ;;
     *)
         # GET 一律读 conf 真值。v4.1 删掉了 .privacy_resp 缓存：
         # 缓存 + 「-nt 比较」在并发下会长期停在旧值，是「刷新又还原」的另一半来源。
         load_conf
         cors
-        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}\n' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
+        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"reach":%s,"applied":1}\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" "$REACH"
         ;;
 esac
