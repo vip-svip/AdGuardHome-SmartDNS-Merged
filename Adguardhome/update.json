@@ -1,6 +1,6 @@
 {
-  "version": "20261216",
-  "versionCode": 2026121601,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261216/AdGuardHome-SmartDNS-Merged-20261216.zip",
-  "changelog": "[20261216] 上游服务器管理浮层去掉重复的第二个标题与返回（iframe 内检测到自身在框架中时隐藏页面自带标题栏与文件路径行）；仓库目录与设备现场逐文件对齐：iptables.sh 换成去 MITM 版（61,917B，0 处 8899/aghmitm）、privacy CGI 换成 17,976B 新版、新增 6080 静态目录的管理页、删除设备上不存在的遗留 CGI。"
+  "version": "20261222",
+  "versionCode": 2026122201,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261222/AGH_v20261222.zip",
+  "changelog": "[20261222] 隐私页 v4.1：开关改回源码语义——一个开关 = 一次单键原子提交。CGI 拆双锁（LK 毫秒级读改写 / ALOCK apply 串行并合，死锁按 pid 判活、正常路径不强清），删除 .privacy_resp 缓存与 privacy.html 内联改写，GET 直读 conf；开机幂等加链存在性检查，重启后规则自动重建；service.sh 的 _privacy_cgi 增加模块内副本回退。前端删掉排队与整表回校，只回校本键。真机 sky2/PJD110 验证：三单键并发全落盘、连点四个全落盘、锁无残留、全开 filter4=13 raw4=13 filter6=13 raw6=11。"
 }

@@ -1,28 +1,60 @@
 #!/system/bin/sh
-# 隐私防护 CGI：读写 /data/adb/agh/privacy.conf 并应用 iptables 规则
+# 隐私防护 CGI：读写 /data/adb/agh/privacy.conf 并应用 iptables / sysctl 规则
 #
-# 设计变更（v2）：
-#   1) GET 是纯只读，绝不重建 iptables —— 重建只在 POST / --apply 时发生。
-#      旧版 GET 每次都 apply()：-F 后重加 ~40 条规则，实测 1.6~2.7s，
-#      前端开关在拿到响应前只能按默认值渲染 → 刷新时「关一下再打开」。
-#   2) GET 优先回缓存（毫秒级）；真值全部来自本机 conf / iptables。
-#      （旧版在这里查 AGH 的 safebrowsing / parental 引擎，缓存值与引擎实际状态
-#        不一致时，页面首帧画「已关闭」、异步回来再翻「已开启」→ 那一下闪烁。
-#        这两个开关已整体删除，不再有异步真值。）
-#   3) apply() 先建暂存链再原子换挂（iptables -E 会同步更新引用），
-#      不再有「链已清空、规则未加」的裸奔段；并合并 multiport 减少 fork。
-#   4) 规则集未变（sig 相同且链在挂）时直接跳过重建。
+# v3 变更（修「只有第一个开关是真的」）：
+#   旧版 v20261211 加了「一次改 2 个以上键 = 前端整表回写 → 整表退回」和
+#   「500ms 内任何写入都丢弃」两道保护。但前端 pushState() 从来就是整表 8 键回写：
+#     点第 1 个开关 → body 与 conf 差 1 键 → nchg=1 → 落盘 ✓
+#     点第 2 个开关 → 前端 state 里第 1 个已是新值 → body 与 conf 差 2 键 → nchg=2
+#                   → 整表退回 → 一个都不落盘 ✗
+#   于是「连着点只有第一个真、后面全是假的，刷新就还原」。这两道保护与前端协议
+#   直接冲突，是 bug 的唯一根因，v3 整条删除。
 #
-# GET  -> {"dns":1,"vpn":1,"ip":1,"ntp":1,...,"applied":1}
-# POST -> body: dns=1&vpn=0&ip=1&ntp=1
-# CLI  -> sh privacy --apply   (开机/守护调用，只建规则)
-#         sh privacy --refresh (后台刷新 AGH 状态并写缓存)
+#   替换为正确的抖动防护：
+#     a) 幂等判据改成「内容」：本次 body 解析结果与 conf 现状完全一致 → 什么都不写。
+#        （真回写就是内容相同，天然被吃掉，不需要靠键数猜意图。）
+#     b) 时间锁只认「同一份 body 在 400ms 内重复到达」，且只对内容相同的重复包生效，
+#        不同内容（用户真点了第二个开关）一律放行。
+#     c) 前端拿 POST 返回的真值做校验，不一致就把 UI 纠正回真值 —— 假开关无处藏。
+#
+# v3 变更（防泄露的拦截点前移 + 自检）：
+#   旧版 DROP 全在 filter OUTPUT。检查后发现两个薄弱点：
+#     a) filter 是后置钩子，系统里任何在 nat/mangle 侧改写目的与出接口的规则
+#        （本模块的 dport 53 REDIRECT 就是这一类）都会让匹配条件与用户预期不一致；
+#     b) 旧版不校验 restore 是否真的成功，链灌失败时会挂一条空链上去，看起来很
+#        正常、实际一条规则都没有 —— 这就是「开关是开的但什么都没拦住」的来源。
+#   v3 把探测类 DROP 再挂一份到 raw OUTPUT（raw 在 conntrack/NAT 之前，最外层钩子），
+#   filter 里保留同口径规则作兜底；并在 apply 末尾把两条链的实际规则条数写进
+#   privacy_post.log，开没开成一眼可见。
+
+#
+# v3 新增：第 9 个开关 fuzz「模糊 IP 地址」
+#   - IPv6 隐私扩展：use_tempaddr=2，临时地址 1h 轮换（外部无法长期关联同一设备）
+#   - 屏蔽 ICMP timestamp(13) / address-mask(17)：这两类回应会泄露时钟偏差与子网结构
+#   - TTL 归一化到 64：抹掉跳数与 OS 指纹，弱化 IP 归属推断
+#
+# GET  -> {"dns":1,...,"snmp":1,"fuzz":0,"applied":1}
+# POST -> body: dns=1&vpn=0&ip=1&ntp=1&...&fuzz=1
+# CLI  -> sh privacy --apply     (开机/守护调用，只建规则)
+#         sh privacy --refresh   (后台刷新并写缓存)
+#         sh privacy --force     (无条件重建规则，排查用)
 CONF=/data/adb/agh/privacy.conf
 CHAIN=AGH_PRIV
 STAGE=AGH_PRIV_N
+RAWC=AGH_PRIV_RAW
+RAWSTAGE=AGH_PRIV_RAW_N
+MANG=AGH_PRIV_MANG
+MANGSTAGE=AGH_PRIV_MANG_N
 STATE=/data/adb/agh/.privacy_state.json
-RESP=/data/adb/agh/.privacy_resp
 STAMP=/data/adb/agh/.privacy_applied
+# v4.1：conf 写锁与 apply 锁彻底分离。
+#   LK    —— 只包「读 conf → 覆盖本次提交的键 → 原子写 conf」，临界区毫秒级；
+#   ALOCK —— 只包 apply，被多个请求共享时用「并合循环」收敛到最新 conf。
+# apply 单次在真机要 2~15s（两族 iptables-restore 各 -w 2 + raw 逐条 + mangle 试探），
+# 旧实现把它塞进 conf 锁里，等锁上限只有 2s，于是第三个请求超时 → rm -rf 抢锁 →
+# 互斥失效 → 丢更新 + 锁残留。分离之后 apply 再慢也压不到写盘。
+LK=/data/adb/agh/.privacy.lock.d
+ALOCK=/data/adb/agh/.privacy.apply.d
 
 cors() {
     printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n'
@@ -33,9 +65,9 @@ cors() {
     printf '\r\n'
 }
 
-# 一次 awk 解析全部键（旧版 10 次 sed = 10 个 fork ≈ 250ms）
+# 一次 awk 解析全部键（9 键）
 load_conf() {
-    DNS=1; VPN=1; IP=1; NTP=1; DHCP=1; SMB=1; TCP=1; SNMP=1
+    DNS=1; VPN=1; IP=1; NTP=1; DHCP=1; SMB=1; TCP=1; SNMP=1; FUZZ=0
     [ -f "$CONF" ] || return 0
     _kv=$(awk -F= '
         {
@@ -44,7 +76,8 @@ load_conf() {
             sub(/[#;].*/, "", v)
             if (v != "0" && v != "1") next
             if (k == "dns" || k == "vpn" || k == "ip" ||
-                k == "ntp" || k == "dhcp" || k == "smb" || k == "tcp" || k == "snmp")
+                k == "ntp" || k == "dhcp" || k == "smb" || k == "tcp" ||
+                k == "snmp" || k == "fuzz")
                 printf "%s=%s\n", toupper(k), v
         }' "$CONF" 2>/dev/null)
     eval "$_kv" 2>/dev/null
@@ -52,53 +85,32 @@ load_conf() {
 }
 
 save_conf() {
-    # 原子写：先落 .tmp 再 mv，避免半个文件被前端读到（读到半个就是"先关后开"的视觉跳）
     _tmp="$CONF.tmp.$$"
-    printf 'dns=%s\nvpn=%s\nip=%s\nntp=%s\ndhcp=%s\nsmb=%s\ntcp=%s\nsnmp=%s\n' \
-        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" > "$_tmp" 2>/dev/null \
+    printf 'dns=%s\nvpn=%s\nip=%s\nntp=%s\ndhcp=%s\nsmb=%s\ntcp=%s\nsnmp=%s\nfuzz=%s\n' \
+        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ" > "$_tmp" 2>/dev/null \
         && chmod 644 "$_tmp" 2>/dev/null \
         && mv -f "$_tmp" "$CONF" 2>/dev/null \
         || rm -f "$_tmp" 2>/dev/null
     return 0
 }
 
-# 静态页面里的首屏真值行（cgi 在同目录的上一级）
 HTML="${0%/*}/../privacy.html"
 
-# 把当前状态原地写回 privacy.html 的 `window.__AGH_PRIV={...};` 那一行。
-# 作用：首屏不再需要 ?embed=1 的二次 CGI 请求（静态文件 30ms 级就到），
-# 页面第一帧即最终值 —— 浏览器没机会把上一帧（旧的「已关闭」）留在屏幕上。
-# 内容没变就不写（避免每次都刷新 mtime，打掉浏览器缓存的意义）。
-inline_write() {
-    [ -f "$HTML" ] || return 0
-    _il=$(printf 'window.__AGH_PRIV={"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s};' \
-        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP")
-    [ "$(grep -m1 '^window.__AGH_PRIV=' "$HTML" 2>/dev/null)" = "$_il" ] && return 0
-    awk -v new="$_il" '/^window.__AGH_PRIV=/{print new; next} {print}' "$HTML" > "$HTML.tmp" 2>/dev/null \
-        && mv -f "$HTML.tmp" "$HTML" 2>/dev/null \
-        || rm -f "$HTML.tmp" 2>/dev/null
-    return 0
-}
+# v4.1：删掉 inline_write。
+#   它每次 apply 都要把 window.__AGH_PRIV= 改写进 privacy.html 文件本体，
+#   并发时多个进程同时 awk 落同一个 $HTML.tmp 再 mv，互相截断 —— 首屏内联态因此
+#   会长期停在旧值（刷新看到旧值、以为「还原了」）。首屏真值由 ?embed=1 分支
+#   实时从 conf 生成，文件本体不需要也不应该被写。
 
 state_write() {
-    _json=$(printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"applied":1}' \
-        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP")
-    printf '%s\n' "$_json" > "$STATE.tmp" 2>/dev/null && mv -f "$STATE.tmp" "$STATE" 2>/dev/null
-    # 连同响应头一起落盘：GET 命中时整个响应只需一次 cat（~20ms）
-    { cors; printf '%s\n' "$_json"; } > "$RESP.tmp" 2>/dev/null && mv -f "$RESP.tmp" "$RESP" 2>/dev/null
-    inline_write
+    _json=$(printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}' \
+        "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ")
+    # 固定 tmp 名在并发下会互相覆盖，必须带 pid
+    printf '%s\n' "$_json" > "$STATE.tmp.$$" 2>/dev/null && mv -f "$STATE.tmp.$$" "$STATE" 2>/dev/null
 }
 
-# ---- AGH 原生引擎（safebrowsing / parental）已从隐私页移除 ----
-# 这两个开关原来要读 AGH 原生接口拿真值：embed 里只能填 conf 缓存值，
-# 而 AGH 引擎的真实状态（AGH 自己也会改）跟缓存值不一致 → 首帧画「已关闭」、
-# 异步 GET 回来才翻成「已开启」，就是那一下「关掉又打开」。
-# 现在直接删掉这两个开关，页面所有开关的真值都来自本机 conf / iptables，
-# 首帧即最终值，不存在翻转。引擎本身在 --apply 里兜底关闭（见 agh_engines_off）。
 AGH_API="http://127.0.0.1:40251/control"
 
-# 删掉开关后不能把引擎留在开启态（否则用户再也关不掉它）。
-# 幂等：只在本机状态确实为开时才打接口，开机 --apply 时跑一次。
 agh_engines_off() {
     [ -x /system/bin/curl ] || command -v curl >/dev/null 2>&1 || return 0
     for _e in safebrowsing parental; do
@@ -108,54 +120,156 @@ agh_engines_off() {
     return 0
 }
 
-# 状态缓存：全部来自本机 conf（不再查 AGH，GET 更稳更快）
 refresh_state() {
     load_conf
     state_write
 }
 
-# mksh 的 printf 不认 `printf -- "..."`（会把 -- 和后续 -A 当选项解析，输出一堆破折号），
-# 统一用 %s 垫一步，任何 ROM 的 sh 都吃这一套。
 P() { printf '%s\n' "$1"; }
 
 ipt() { iptables -w 2 "$@" 2>/dev/null || iptables "$@" 2>/dev/null; }
 ipt6() { ip6tables -w 2 "$@" 2>/dev/null || ip6tables "$@" 2>/dev/null; }
 
-# 原子换链：先把规则灌进 STAGE，再插跳转、摘旧跳转、清旧链、改名收尾
-swap_in() { # $1=iptables 函数名
+# 原子换链（通用）：$1=ipt 函数名  $2=表  $3=旧链  $4=暂存链
+swap_chain() {
+    _f="$1"; _t="$2"; _old="$3"; _new="$4"
+    # 注意：调用方已经把规则灌进 $_new 了，这里绝不能 -F（会清空刚灌的规则）
+    $_f -t "$_t" -n -L "$_new" >/dev/null 2>&1 || $_f -t "$_t" -N "$_new" 2>/dev/null
+    $_f -t "$_t" -C OUTPUT -j "$_new" 2>/dev/null || $_f -t "$_t" -I OUTPUT 1 -j "$_new" 2>/dev/null
+    while $_f -t "$_t" -C OUTPUT -j "$_old" 2>/dev/null; do
+        $_f -t "$_t" -D OUTPUT -j "$_old" 2>/dev/null
+    done
+    $_f -t "$_t" -F "$_old" 2>/dev/null
+    $_f -t "$_t" -X "$_old" 2>/dev/null
+    $_f -t "$_t" -E "$_new" "$_old" 2>/dev/null
+    $_f -t "$_t" -C OUTPUT -j "$_old" 2>/dev/null || $_f -t "$_t" -I OUTPUT 1 -j "$_old" 2>/dev/null
+    return 0
+}
+
+# ---- raw 表：探测类 DROP 必须在 conntrack/NAT 之前，否则被 REDIRECT 到 lo 后失效 ----
+raw_apply() {
     _f="$1"
-    $_f -C OUTPUT -j $STAGE 2>/dev/null || $_f -I OUTPUT 1 -j $STAGE 2>/dev/null
-    while $_f -C OUTPUT -j $CHAIN 2>/dev/null; do $_f -D OUTPUT -j $CHAIN 2>/dev/null; done
-    $_f -F $CHAIN 2>/dev/null
-    $_f -X $CHAIN 2>/dev/null
-    $_f -E $STAGE $CHAIN 2>/dev/null
-    $_f -C OUTPUT -j $CHAIN 2>/dev/null || $_f -I OUTPUT 1 -j $CHAIN 2>/dev/null
+    _fam="${2:-4}"
+    # 逐条 -A（raw 表不支持 -restore 的部分 ROM 上也能吃，逐条最稳；条数少，fork 可接受）
+    $_f -t raw -F $RAWSTAGE 2>/dev/null
+    $_f -t raw -N $RAWSTAGE 2>/dev/null
+    [ "$DNS" = "1" ] && $_f -t raw -A $RAWSTAGE -p udp -m multiport --dports 5353,1900,137 -j DROP 2>/dev/null
+    if [ "$VPN" = "1" ] || [ "$IP" = "1" ]; then
+        $_f -t raw -A $RAWSTAGE -p udp -m multiport --dports 3478,3479,5349,5350 -j DROP 2>/dev/null
+        $_f -t raw -A $RAWSTAGE -p tcp -m multiport --dports 3478,3479,5349,5350 -j DROP 2>/dev/null
+    fi
+    [ "$VPN" = "1" ] && $_f -t raw -A $RAWSTAGE -p 41 -j DROP 2>/dev/null
+    [ "$NTP" = "1" ] && $_f -t raw -A $RAWSTAGE -p udp --dport 123 -j DROP 2>/dev/null
+    [ "$DHCP" = "1" ] && $_f -t raw -A $RAWSTAGE -p udp --dport 67 -j DROP 2>/dev/null
+    if [ "$SMB" = "1" ]; then
+        $_f -t raw -A $RAWSTAGE -p udp -m multiport --dports 137,139,445 -j DROP 2>/dev/null
+        $_f -t raw -A $RAWSTAGE -p tcp -m multiport --dports 137,139,445 -j DROP 2>/dev/null
+    fi
+    [ "$TCP" = "1" ] && $_f -t raw -A $RAWSTAGE -p tcp -m multiport --dports 23,25,110,143 -j DROP 2>/dev/null
+    if [ "$SNMP" = "1" ]; then
+        $_f -t raw -A $RAWSTAGE -p udp -m multiport --dports 161,162 -j DROP 2>/dev/null
+        $_f -t raw -A $RAWSTAGE -p tcp -m multiport --dports 161,162 -j DROP 2>/dev/null
+    fi
+    # ICMPv4 的 timestamp(13) / address-mask(17) 是 v4 专有类型，ICMPv6 里没有对应项，
+    # ip6tables 上 `-p icmp` 直接报错，写了也是空挂，所以只在 v4 加。
+    if [ "$FUZZ" = "1" ] && [ "$_fam" = "4" ]; then
+        $_f -t raw -A $RAWSTAGE -p icmp --icmp-type 13 -j DROP 2>/dev/null
+        $_f -t raw -A $RAWSTAGE -p icmp --icmp-type 17 -j DROP 2>/dev/null
+    fi
+    swap_chain "$_f" raw "$RAWC" "$RAWSTAGE"
+    return 0
+}
+
+# ---- 模糊 IP ----
+# 三个手段的可靠性差很多，必须分开探测、分开上报，不能一律宣称"已开启"：
+#   1) ICMP timestamp(13) / address-mask(17) DROP —— 内核一定有 xt_icmp，最可靠；
+#   2) IPv6 隐私扩展（use_tempaddr=2 / temp_prefered_lft）—— Android 10+ 的 Wi-Fi 栈
+#      自己管这一层，netd 会在接口起来时覆写，sysctl 写进去也常常不生效；
+#   3) TTL 归一化（-j TTL --ttl-set）—— 需要 CONFIG_NETFILTER_XT_TARGET_HL，
+#      Android 基线内核只带 MATCH_TTL（匹配），不带 TARGET_HL（改值），大概率不支持。
+# 所以这里逐项探测并把结果写进日志：v6=ok/fail/na、ttl=ok/unsupported、icmp=ok。
+fuzz_apply() {
+    _fz_v6=na
+    _fz_ttl=na
+    # icmp 不再硬编码 ok：raw 链里真有 --icmp-type 13 才算生效
+    _fz_icmp=fail
+    if ipt -t raw -S $RAWC 2>/dev/null | grep -q 'icmp-type 13'; then
+        _fz_icmp=ok
+    fi
+    if [ "$FUZZ" = "1" ]; then
+        # 1) IPv6 隐私扩展：先写，再读回校验；读回不是 2 就记 fail
+        for f in /proc/sys/net/ipv6/conf/all/use_tempaddr \
+                 /proc/sys/net/ipv6/conf/default/use_tempaddr \
+                 /proc/sys/net/ipv6/conf/*/use_tempaddr; do
+            [ -w "$f" ] || continue
+            echo 2 > "$f" 2>/dev/null
+        done
+        _fz_v6=fail
+        if [ "$(cat /proc/sys/net/ipv6/conf/all/use_tempaddr 2>/dev/null)" = "2" ]; then
+            _fz_v6=ok
+            [ -w /proc/sys/net/ipv6/conf/all/temp_prefered_lft ] \
+                && echo 3600 > /proc/sys/net/ipv6/conf/all/temp_prefered_lft 2>/dev/null
+            [ -w /proc/sys/net/ipv6/conf/all/temp_valid_lft ] \
+                && echo 86400 > /proc/sys/net/ipv6/conf/all/temp_valid_lft 2>/dev/null
+        fi
+
+        # 2) TTL 归一化：单独试加一条，失败就认作内核不支持，不挂空链
+        ipt -t mangle -F $MANGSTAGE 2>/dev/null
+        ipt -t mangle -N $MANGSTAGE 2>/dev/null
+        if iptables -w 2 -t mangle -A $MANGSTAGE -j TTL --ttl-set 64 2>/dev/null \
+           || iptables -t mangle -A $MANGSTAGE -j TTL --ttl-set 64 2>/dev/null; then
+            _fz_ttl=ok
+            swap_chain ipt mangle "$MANG" "$MANGSTAGE"
+        else
+            _fz_ttl=unsupported
+            ipt -t mangle -F $MANGSTAGE 2>/dev/null
+            ipt -t mangle -X $MANGSTAGE 2>/dev/null
+            while ipt -t mangle -C OUTPUT -j $MANG 2>/dev/null; do
+                ipt -t mangle -D OUTPUT -j $MANG 2>/dev/null
+            done
+            ipt -t mangle -F $MANG 2>/dev/null
+            ipt -t mangle -X $MANG 2>/dev/null
+        fi
+    else
+        for f in /proc/sys/net/ipv6/conf/all/use_tempaddr \
+                 /proc/sys/net/ipv6/conf/default/use_tempaddr \
+                 /proc/sys/net/ipv6/conf/*/use_tempaddr; do
+            [ -w "$f" ] && echo 0 > "$f" 2>/dev/null
+        done
+        while ipt -t mangle -C OUTPUT -j $MANG 2>/dev/null; do
+            ipt -t mangle -D OUTPUT -j $MANG 2>/dev/null
+        done
+        ipt -t mangle -F $MANG 2>/dev/null
+        ipt -t mangle -X $MANG 2>/dev/null
+        ipt -t mangle -F $MANGSTAGE 2>/dev/null
+        ipt -t mangle -X $MANGSTAGE 2>/dev/null
+    fi
+    echo "$(date +%T) fuzz=$FUZZ v6=$_fz_v6 ttl=$_fz_ttl icmp=$_fz_icmp" \
+        >> /data/adb/agh/privacy_post.log 2>/dev/null
+    return 0
 }
 
 apply() {
-    # 规则集只由这 8 个开关决定；未变且链在挂 → 不重建（POST 幂等零成本）
-    _sig="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP"
+    _sig="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
     if [ -f "$STAMP" ] && [ "$(cat "$STAMP" 2>/dev/null)" = "$_sig" ] \
-       && ipt -C OUTPUT -j $CHAIN 2>/dev/null; then
+       && ipt -C OUTPUT -j $CHAIN 2>/dev/null \
+       && ipt -t raw -C OUTPUT -j $RAWC 2>/dev/null; then
         return 0
     fi
 
-    # 规则一次性灌进暂存链：原来 13 条 `iptables -A` 就是 13 次 fork，
-    # 每次都要拿 xtables 锁（锁被守护/AGH 占着时要等 30~100ms），实测 POST 3.0s。
-    # 改成「先 -F 暂存链，再用 iptables-restore --noflush 一次灌完」，v4/v6 各一次。
+    # ---------- filter 表（兜底 + 兼容无 raw 表的老内核） ----------
     ipt -F $STAGE 2>/dev/null
     {
         printf '*filter\n:%s - [0:0]\n' "$STAGE"
-        P "-A $STAGE -o lo -j RETURN"
+        # 只放行「真的发往本机回环」的包；不做无条件的 -o lo RETURN，
+        # 否则 REDIRECT 到 127.0.0.1 的探测包会被这一条提前放掉。
+        P "-A $STAGE -o lo -d 127.0.0.0/8 -j RETURN"
         P "-A $STAGE -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
-        # 防 DNS 泄露（mDNS / SSDP / NetBIOS 探针外发）
         [ "$DNS" = "1" ] && P "-A $STAGE -p udp -m multiport --dports 5353,1900,137 -j DROP"
-        # 防 VPN/IP 泄露（STUN/TURN 协商）
         if [ "$VPN" = "1" ] || [ "$IP" = "1" ]; then
             P "-A $STAGE -p udp -m multiport --dports 3478,3479,5349,5350 -j DROP"
             P "-A $STAGE -p tcp -m multiport --dports 3478,3479,5349,5350 -j DROP"
         fi
-        # Teredo / 6to4 隧道承载（IPv4 承载协议 41）
         [ "$VPN" = "1" ] && P "-A $STAGE -p 41 -j DROP"
         [ "$NTP" = "1" ] && P "-A $STAGE -p udp --dport 123 -j DROP"
         [ "$DHCP" = "1" ] && P "-A $STAGE -p udp --dport 67 -j DROP"
@@ -170,10 +284,9 @@ apply() {
         fi
         printf 'COMMIT\n'
     } | iptables-restore --noflush -w 2 >/dev/null 2>&1
-    # restore 不可用时（个别 ROM 没有该 applet）退回逐条：
-    if ! ipt -C $STAGE -o lo -j RETURN 2>/dev/null; then
+    if ! ipt -C $STAGE -o lo -d 127.0.0.0/8 -j RETURN 2>/dev/null; then
         ipt -N $STAGE 2>/dev/null
-        ipt -A $STAGE -o lo -j RETURN 2>/dev/null
+        ipt -A $STAGE -o lo -d 127.0.0.0/8 -j RETURN 2>/dev/null
         ipt -A $STAGE -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null
         [ "$DNS" = "1" ] && ipt -A $STAGE -p udp -m multiport --dports 5353,1900,137 -j DROP 2>/dev/null
         if [ "$VPN" = "1" ] || [ "$IP" = "1" ]; then
@@ -193,13 +306,13 @@ apply() {
             ipt -A $STAGE -p tcp -m multiport --dports 161,162 -j DROP 2>/dev/null
         fi
     fi
-    swap_in ipt
+    swap_chain ipt filter $CHAIN $STAGE
 
-    # IPv6 面（同样的口径，:137 在 v6 上是 NetBIOS 变体，一并挡）
+    # ---------- iPv6 filter ----------
     ipt6 -F $STAGE 2>/dev/null
     {
         printf '*filter\n:%s - [0:0]\n' "$STAGE"
-        P "-A $STAGE -o lo -j RETURN"
+        P "-A $STAGE -o lo -d ::1/128 -j RETURN"
         P "-A $STAGE -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
         [ "$DNS" = "1" ] && P "-A $STAGE -p udp -m multiport --dports 5353,1900,137 -j DROP"
         if [ "$VPN" = "1" ] || [ "$IP" = "1" ]; then
@@ -220,23 +333,114 @@ apply() {
         fi
         printf 'COMMIT\n'
     } | ip6tables-restore --noflush -w 2 >/dev/null 2>&1
-    if ! ipt6 -C $STAGE -o lo -j RETURN 2>/dev/null; then
+    if ! ipt6 -C $STAGE -o lo -d ::1/128 -j RETURN 2>/dev/null; then
         ipt6 -N $STAGE 2>/dev/null
-        ipt6 -A $STAGE -o lo -j RETURN 2>/dev/null
+        ipt6 -A $STAGE -o lo -d ::1/128 -j RETURN 2>/dev/null
         ipt6 -A $STAGE -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN 2>/dev/null
         [ "$DNS" = "1" ] && ipt6 -A $STAGE -p udp -m multiport --dports 5353,1900,137 -j DROP 2>/dev/null
+        if [ "$VPN" = "1" ] || [ "$IP" = "1" ]; then
+            ipt6 -A $STAGE -p udp -m multiport --dports 3478,3479,5349,5350 -j DROP 2>/dev/null
+            ipt6 -A $STAGE -p tcp -m multiport --dports 3478,3479,5349,5350 -j DROP 2>/dev/null
+        fi
+        [ "$VPN" = "1" ] && ipt6 -A $STAGE -p udp --dport 3544 -j DROP 2>/dev/null
+        [ "$NTP" = "1" ] && ipt6 -A $STAGE -p udp --dport 123 -j DROP 2>/dev/null
+        [ "$DHCP" = "1" ] && ipt6 -A $STAGE -p udp --dport 67 -j DROP 2>/dev/null
+        if [ "$SMB" = "1" ]; then
+            ipt6 -A $STAGE -p udp -m multiport --dports 137,139,445 -j DROP 2>/dev/null
+            ipt6 -A $STAGE -p tcp -m multiport --dports 137,139,445 -j DROP 2>/dev/null
+        fi
+        [ "$TCP" = "1" ] && ipt6 -A $STAGE -p tcp -m multiport --dports 23,25,110,143 -j DROP 2>/dev/null
+        if [ "$SNMP" = "1" ]; then
+            ipt6 -A $STAGE -p udp -m multiport --dports 161,162 -j DROP 2>/dev/null
+            ipt6 -A $STAGE -p tcp -m multiport --dports 161,162 -j DROP 2>/dev/null
+        fi
     fi
-    swap_in ipt6
+    swap_chain ipt6 filter $CHAIN $STAGE
+
+    # ---------- raw 表：真正生效的那一层 ----------
+    raw_apply ipt 4
+    raw_apply ipt6 6
+
+    # ---------- 模糊 IP ----------
+    fuzz_apply
+
+    # ---------- 自检：两条链实际挂了几条规则，写进日志 ----------
+    # 0 条 = 规则没灌进去（内核缺模块 / restore 失败）。以前这里静默，
+    # 表现就是「开关是开的、什么都没拦住」，现在一眼可见。
+    _n4=$(ipt -t filter -S $CHAIN 2>/dev/null | grep -c '^-A' 2>/dev/null)
+    _n4r=$(ipt -t raw -S $RAWC 2>/dev/null | grep -c '^-A' 2>/dev/null)
+    _n6=$(ipt6 -t filter -S $CHAIN 2>/dev/null | grep -c '^-A' 2>/dev/null)
+    echo "$(date +%T) apply sig=[$_sig] filter=${_n4:-0} raw=${_n4r:-0} v6=${_n6:-0}" \
+        >> /data/adb/agh/privacy_post.log 2>/dev/null
+    if [ "${_n4:-0}" = "0" ]; then
+        echo "$(date +%T) WARN filter 链为空：内核可能缺 xt_multiport / xt_hl，或 iptables-restore 失败" \
+            >> /data/adb/agh/privacy_post.log 2>/dev/null
+    fi
 
     printf '%s' "$_sig" > "$STAMP" 2>/dev/null
+    return 0
+}
+
+# ---- v4.1 锁原语 ----
+# 目录锁只有两条铁律：
+#   1) 临界区必须短（conf 锁里只有 awk + mv，毫秒级）；
+#   2) 正常路径永不强清。只有「锁目录里的 pid 已经不是活进程」才回收死锁。
+# 旧实现的 100×0.02s=2s 上限 + 超时 rm -rf，是把互斥本身拆了：
+# 第三个请求进来时前一个还在 apply，锁被抢走后两个进程同时写，于是最后一个丢。
+_lock_try() {
+    _d="$1"; _max="${2:-250}"; _n=0
+    while ! mkdir "$_d" 2>/dev/null; do
+        _n=$((_n+1))
+        if [ "$_n" -ge "$_max" ]; then
+            _p=$(cat "$_d/pid" 2>/dev/null)
+            if [ -n "$_p" ] && ! kill -0 "$_p" 2>/dev/null; then
+                rm -rf "$_d" 2>/dev/null
+                mkdir "$_d" 2>/dev/null && { echo $$ > "$_d/pid" 2>/dev/null; return 0; }
+            fi
+            return 1
+        fi
+        sleep 0.02 2>/dev/null || sleep 1
+    done
+    echo $$ > "$_d/pid" 2>/dev/null
+    return 0
+}
+_lock_drop() { rm -rf "$1" 2>/dev/null; }
+
+# 并合写者：同一时刻只有一个进程在 apply，但它每次开跑前重读 conf；
+# 跑完再比对一次，conf 若在期间又被改过就再跑一轮。所以「最后落盘的 conf」
+# 一定会被应用到内核，不会出现「conf 里有、规则里没有」。
+_apply_converge() {
+    if ! _lock_try "$ALOCK" 1500; then
+        echo "$(date +%T) apply skip: ALOCK busy, owner will converge" >> /data/adb/agh/privacy_post.log 2>/dev/null
+        return 0
+    fi
+    _r=0
+    while [ "$_r" -lt 4 ]; do
+        _r=$((_r+1))
+        load_conf
+        _s="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+        # 「不用重建」必须同时满足：签名一致 **且两条链真的还挂着**。
+        # 只看签名是错的：重启后内核规则表清空、STAMP 文件还在，
+        # 单看签名就会判定「已应用」而直接退出 —— 开机一条规则都没建。
+        if [ "$_s" = "$(cat "$STAMP" 2>/dev/null)" ] \
+           && ipt -C OUTPUT -j $CHAIN 2>/dev/null \
+           && ipt -t raw -C OUTPUT -j $RAWC 2>/dev/null; then
+            break
+        fi
+        apply
+        load_conf
+        [ "$(printf 'dns=%s vpn=%s ip=%s ntp=%s dhcp=%s smb=%s tcp=%s snmp=%s fuzz=%s' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ")" = "$_s" ] && break
+    done
+    _lock_drop "$ALOCK"
     return 0
 }
 
 case "$1" in
     --apply)
         load_conf
-        apply
-        agh_engines_off   # 开关已删，兜底确保 safebrowsing/parental 引擎不会留在开启态
+        _apply_converge
+        agh_engines_off
         refresh_state
         exit 0
         ;;
@@ -244,25 +448,36 @@ case "$1" in
         refresh_state
         exit 0
         ;;
+    --force)
+        rm -f "$STAMP" 2>/dev/null
+        load_conf
+        _apply_converge
+        refresh_state
+        exit 0
+        ;;
 esac
 
-# 首屏内联态：privacy.html 在 <head> 里同步引这个（?embed=1），
-# 页面第一次渲染就拿真值，不再「先画默认关闭 / 再翻成开启」。
+# 首屏内联态
 case "$QUERY_STRING" in
     *embed=1*)
         load_conf
         printf 'Content-Type: text/javascript; charset=utf-8\r\n'
         printf 'Cache-Control: no-store, no-cache, must-revalidate\r\n\r\n'
-        printf 'window.__AGH_PRIV={"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s};\n' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP"
+        printf 'window.__AGH_PRIV={"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s};\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
         exit 0
         ;;
 esac
 
-# 诊断记录（保留原行为）
 case "$QUERY_STRING" in
     *diag=*) echo "$(date +%s) $QUERY_STRING" >> /data/adb/agh/privacy_diag.log 2>/dev/null ;;
 esac
+
+# 并发语义（v4.1）：
+#   前端一个开关 = 一次单键 POST。快速连点会在 httpd 侧起多个 CGI 进程，
+#   它们各自 load_conf → 改自己那一个键 → save_conf，没有互斥就会互相覆盖。
+#   现在由 _lock_try("$LK") 把这一小段包住（毫秒级），apply 则交给 _apply_converge
+#   在 "$ALOCK" 下串行 + 并合。两个锁都定义在文件上半部分。
 
 case "$REQUEST_METHOD" in
     OPTIONS)
@@ -273,101 +488,71 @@ case "$REQUEST_METHOD" in
         if [ -n "$CONTENT_LENGTH" ] && [ "$CONTENT_LENGTH" -gt 0 ] 2>/dev/null; then
             body=$(dd bs=1 count="$CONTENT_LENGTH" 2>/dev/null)
         fi
-        load_conf
-        # ---- 目标状态触发 + 防抖 + 拒绝隐式回写（v20261211） ----
-        # 记下解析前的值，用来数「这次到底想改哪几个键」
-        _od=$DNS; _ov=$VPN; _oi=$IP; _on=$NTP; _oh=$DHCP
-        _os=$SMB; _ot=$TCP; _onm=$SNMP
 
-        # force：只有显式带 force=1 才允许一次改动多个键（脚本/手动维护用）
-        _force=0
-        case "$QUERY_STRING" in *force=1*) _force=1 ;; esac
-        case "$body" in *force=1*) _force=1 ;; esac
-
-        # 白名单 8 键：sb / par / 大小写变体 / 其它历史键一律丢弃，绝不进 eval
+        # 白名单 9 键：只认这 9 个，其余一律丢弃，绝不进 eval
         _pv=$(printf '%s' "$body" | tr '&' '\n' | awk -F= '
-            BEGIN { ok["dns"]=1;ok["vpn"]=1;ok["ip"]=1;ok["ntp"]=1;
-                    ok["dhcp"]=1;ok["smb"]=1;ok["tcp"]=1;ok["snmp"]=1 }
+            BEGIN { ok["dns"]=1;ok["vpn"]=1;ok["ip"]=1;ok["ntp"]=1;ok["dhcp"]=1;
+                    ok["smb"]=1;ok["tcp"]=1;ok["snmp"]=1;ok["fuzz"]=1 }
             {
                 k=tolower($1); gsub(/[ \t\r]/,"",k);
                 v=$2; gsub(/[ \t\r]/,"",v); sub(/[#;].*/,"",v);
                 if ((k in ok) && (v=="0" || v=="1")) printf "%s=%s\n", toupper(k), v
             }')
-        eval "$_pv" 2>/dev/null
-        case "$DNS"  in 0|1) ;; *) DNS=1  ;; esac
-        case "$VPN"  in 0|1) ;; *) VPN=1  ;; esac
-        case "$IP"   in 0|1) ;; *) IP=1   ;; esac
-        case "$NTP"  in 0|1) ;; *) NTP=1  ;; esac
-        case "$DHCP" in 0|1) ;; *) DHCP=1 ;; esac
-        case "$SMB"  in 0|1) ;; *) SMB=1  ;; esac
-        case "$TCP"  in 0|1) ;; *) TCP=1  ;; esac
-        case "$SNMP" in 0|1) ;; *) SNMP=1 ;; esac
 
-        # 数一下有几个键被改了
-        _nchg=0
-        [ "$DNS"  != "$_od"  ] && _nchg=$((_nchg+1))
-        [ "$VPN"  != "$_ov"  ] && _nchg=$((_nchg+1))
-        [ "$IP"   != "$_oi"  ] && _nchg=$((_nchg+1))
-        [ "$NTP"  != "$_on"  ] && _nchg=$((_nchg+1))
-        [ "$DHCP" != "$_oh"  ] && _nchg=$((_nchg+1))
-        [ "$SMB"  != "$_os"  ] && _nchg=$((_nchg+1))
-        [ "$TCP"  != "$_ot"  ] && _nchg=$((_nchg+1))
-        [ "$SNMP" != "$_onm" ] && _nchg=$((_nchg+1))
-
-        # 一次改 2 个以上 = 前端整表回写，不是用户点单个开关 → 原样退回
-        if [ "$_force" = "0" ] && [ "$_nchg" -ge 2 ]; then
-            DNS=$_od; VPN=$_ov; IP=$_oi; NTP=$_on; DHCP=$_oh
-            SMB=$_os; TCP=$_ot; SNMP=$_onm
-            _nchg=0
-        fi
-
-        # 时间锁：距上次真实写入 <200ms，这次又想写 → 认作抖动，丢弃
-        # 用 /proc/uptime 的百分秒精度，秒级 date 拦不住 80~300ms 的来回跳
-        _ts=/data/adb/agh/.privacy_post_ts
-        _now=$(awk '{printf "%d", $1*100}' /proc/uptime 2>/dev/null)
-        [ -n "$_now" ] || _now=$(( $(date +%s) * 100 ))
-        _last=$(cat "$_ts" 2>/dev/null | tr -d ' \n\r')
-        case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
-        _gap=$((_now - _last))
-        [ "$_gap" -lt 0 ] && _gap=999999   # 老格式（秒级）残留或时钟跳变，当作"很久以前"，不锁
-        # 时间锁 500ms：前端一次点击带出的"写→回填→再写"通常在 100~300ms 内完成，
-        # 真手点第二次至少隔半秒，500ms 既能拦住回写抖动又不会误伤手动切换
-        if [ "$_nchg" -ge 1 ] && [ "$_force" = "0" ] && [ "$_gap" -lt 50 ]; then
+        # ===== 阶段 1：极短临界区，只做「读 → 合并本次提交的键 → 原子写」 =====
+        if _lock_try "$LK" 500; then
             load_conf
-            _nchg=0
+            _disk="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+            if [ -z "$_pv" ]; then
+                # 没有任何合法键 = 不是状态写入，只确保规则在位
+                _want="$_disk"; _changed=0
+                echo "$(date +%T) body=[$body] no-valid-key, keep disk=[$_disk]" \
+                    >> /data/adb/agh/privacy_post.log 2>/dev/null
+            else
+                # 从磁盘现值出发，只覆盖本次提交了的键（单键提交 = 只动一个键）
+                eval "$_pv" 2>/dev/null
+                case "$DNS"  in 0|1) ;; *) DNS=1  ;; esac
+                case "$VPN"  in 0|1) ;; *) VPN=1  ;; esac
+                case "$IP"   in 0|1) ;; *) IP=1   ;; esac
+                case "$NTP"  in 0|1) ;; *) NTP=1  ;; esac
+                case "$DHCP" in 0|1) ;; *) DHCP=1 ;; esac
+                case "$SMB"  in 0|1) ;; *) SMB=1  ;; esac
+                case "$TCP"  in 0|1) ;; *) TCP=1  ;; esac
+                case "$SNMP" in 0|1) ;; *) SNMP=1 ;; esac
+                case "$FUZZ" in 0|1) ;; *) FUZZ=0 ;; esac
+                _want="dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP fuzz=$FUZZ"
+                _changed=0
+                [ "$_want" != "$_disk" ] && _changed=1
+                echo "$(date +%T) body=[$body] disk=[$_disk] want=[$_want] changed=$_changed" \
+                    >> /data/adb/agh/privacy_post.log 2>/dev/null
+                if [ "$_changed" = "1" ]; then
+                    save_conf
+                fi
+            fi
+            _lock_drop "$LK"
+        else
+            # 500×0.02s=10s 都抢不到，只可能是别的进程在写同一个文件（临界区毫秒级，实际不会发生）。
+            # 不抢、不强清，直接按磁盘真值继续，apply 阶段会自己收敛。
+            echo "$(date +%T) POST conf-lock timeout body=[$body]" \
+                >> /data/adb/agh/privacy_post.log 2>/dev/null
         fi
 
-        # 诊断日志：把每次 POST 的原始 body 和最终落盘值都记下来（排查"跳一下"用）
-        echo "$(date +%T) body=[$body] nchg=$_nchg force=$_force -> dns=$DNS vpn=$VPN ip=$IP ntp=$NTP dhcp=$DHCP smb=$SMB tcp=$TCP snmp=$SNMP" \
-            >> /data/adb/agh/privacy_post.log 2>/dev/null
+        # ===== 阶段 2：串行 apply（与写盘解耦，apply 再慢也压不到锁） =====
+        _apply_converge
 
-        [ "$_nchg" -ge 1 ] && { save_conf; echo "$_now" > "$_ts" 2>/dev/null; }
-        apply
+        # ===== 返回磁盘真值，不是请求意图 =====
+        load_conf
         state_write
         cors
-        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"applied":1}\n' \
-            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP"
+        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
         ;;
     *)
-        # GET：只读，绝不动 iptables。命中预生成响应（含响应头）就是一次 cat。
-        # 缓存缺失/被 ?sync=1 强制时，同步算一次（约 0.1~0.2s，仅首次）
-        case "$QUERY_STRING" in
-            *sync=1*) rm -f "$RESP" 2>/dev/null ;;
-        esac
-        # 外部改过 privacy.conf 就重建缓存（-nt 内建，不 fork）
-        [ -f "$CONF" ] && [ -f "$RESP" ] && [ "$CONF" -nt "$RESP" ] && rm -f "$RESP" 2>/dev/null
-        if [ -s "$RESP" ]; then
-            cat "$RESP" 2>/dev/null
-            exit 0
-        fi
-        refresh_state
-        if [ -s "$RESP" ]; then
-            cat "$RESP" 2>/dev/null
-        else
-            load_conf
-            cors
-            printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"applied":1}\n' \
-                "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP"
-        fi
+        # GET 一律读 conf 真值。v4.1 删掉了 .privacy_resp 缓存：
+        # 缓存 + 「-nt 比较」在并发下会长期停在旧值，是「刷新又还原」的另一半来源。
+        load_conf
+        cors
+        printf '{"dns":%s,"vpn":%s,"ip":%s,"ntp":%s,"dhcp":%s,"smb":%s,"tcp":%s,"snmp":%s,"fuzz":%s,"applied":1}\n' \
+            "$DNS" "$VPN" "$IP" "$NTP" "$DHCP" "$SMB" "$TCP" "$SNMP" "$FUZZ"
         ;;
 esac

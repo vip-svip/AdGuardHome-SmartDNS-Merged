@@ -9,26 +9,25 @@ import s from './Privacy.module.pcss';
 /**
  * 隐私页。
  *
- * 界面结构与原版内嵌页一致：h1 标题 + 8 个 SettingRow（switch / align top /
- * title + description）+ 4 个外链检测 + 尾部说明。
+ * 语义就一句话：一个开关 = 一个键 = 一次单键提交。
  *
- * 数据面刻意与原版不同，而这一处不同就是本页存在的理由：
+ *   前端只发 `key=0|1`，不做整表回写，也不做前端排队；
+ *   后端用进程级锁包住 read-modify-write + apply，并发请求天然串行；
+ *   值没变就不落盘、不重建规则（内容签名幂等）。
  *
- * 原版把初值写成 `_({dns:!0,vpn:!0,ip:!0,...})`（全真），再把同步 XHR 放进
- * `A(()=>{...})`（挂载后的 effect）。首帧按全真渲染成 8 个绿，effect 跑完才
- * 被 conf 真值覆盖 —— conf 里只要有 0 项，就必然「先绿后灰」跳一下；dns/vpn/ip
- * 恒为 1 所以看不出跳。
+ * 旧版的「连着点只有第一个真」有两个来源：
+ *   1) 后端按「本次改了 2 个以上键」判定前端整表回写并整表退回 —— 前端本来就是
+ *      整表回写，所以第二个开关起必然被吞；
+ *   2) 前端整表并发提交时，两个 CGI 进程各自 load_conf → 改键 → save_conf，
+ *      后写的覆盖前写的（丢失更新）。
+ * 现在这两条都从结构上消失：单键提交不需要「猜意图」，进程锁消除并发覆盖。
  *
- * 这里把同步 XHR 挪到 `createSignal` 的初值位置：signal 一出生就是真值，
- * 首帧即 conf，没有第二帧可跳。点开关时只改本地 signal + 发一次 POST，POST
- * 回来不回写、也没有任何 effect 重新 GET，一次点击就是一次翻转。
- *
- * 键集固定 8 个，sb / par 两个废键不在前端出现。
+ * 首帧仍是同步 XHR 取初值：signal 出生即真值，没有第二帧可跳。
  */
 
 const ENDPOINT = 'http://127.0.0.1:6081/cgi-bin/privacy';
 
-const KEYS = ['dns', 'vpn', 'ip', 'ntp', 'dhcp', 'smb', 'tcp', 'snmp'] as const;
+const KEYS = ['dns', 'vpn', 'ip', 'ntp', 'dhcp', 'smb', 'tcp', 'snmp', 'fuzz'] as const;
 
 type PrivacyKey = (typeof KEYS)[number];
 type PrivacyState = Record<PrivacyKey, boolean>;
@@ -39,7 +38,7 @@ const ITEMS: Item[] = [
     {
         key: 'dns',
         title: '防止 DNS 泄露',
-        desc: '丢弃 mDNS / SSDP / NetBIOS 探针，全部解析强制走 AGH 加密上游，检测网站看不到运营商 DNS。',
+        desc: '丢弃 mDNS / SSDP / NetBIOS 探针（raw 表前置拦截，早于 REDIRECT），解析强制走 AGH 加密上游。',
     },
     {
         key: 'vpn',
@@ -54,7 +53,7 @@ const ITEMS: Item[] = [
     {
         key: 'ntp',
         title: '防止 NTP 时钟泄露',
-        desc: '丢弃出网 NTP 对时请求（UDP 123）。时钟指纹可跨网络关联同一设备；本机时间由系统维护不受影响。',
+        desc: '丢弃出网 NTP 对时请求（UDP 123）。时钟偏差可跨网络关联同一设备；本机时间由系统维护不受影响。',
     },
     {
         key: 'dhcp',
@@ -76,6 +75,11 @@ const ITEMS: Item[] = [
         title: '防止 SNMP 信息泄露',
         desc: '丢弃 SNMP 查询与陷阱（161/162）。防设备信息（系统版本、接口列表）被读取。',
     },
+    {
+        key: 'fuzz',
+        title: '模糊 IP 地址',
+        desc: '屏蔽 ICMP 时间戳与地址掩码回应；IPv6 隐私扩展与 TTL 归一化按内核能力启用，实际结果写入 privacy_post.log。',
+    },
 ];
 
 const CHECKS = [
@@ -85,21 +89,25 @@ const CHECKS = [
     { label: '综合检测', url: 'https://browserleaks.com/ip' },
 ];
 
-/** 读不到 conf 时全部按开启兜底，页面不会渲染成一片灰。 */
-const allOn = (): PrivacyState =>
+/** 读不到 conf 时的兜底：网络层八项全开，模糊 IP 默认关（它改 sysctl，不该默认执行）。 */
+const defaults = (): PrivacyState =>
     KEYS.reduce((acc, k) => {
-        acc[k] = true;
+        acc[k] = k !== 'fuzz';
 
         return acc;
     }, {} as PrivacyState);
 
-/**
- * 同步读取 conf，在组件构造期调用一次。
- *
- * 走 127.0.0.1，毫秒级；代价换来首帧即真值。
- */
+const toBool = (v: unknown): boolean | undefined => {
+    if (typeof v === 'boolean') return v;
+    if (typeof v === 'number') return v !== 0;
+    if (typeof v === 'string') return v !== '0' && v !== '' && v !== 'false';
+
+    return undefined;
+};
+
+/** 同步读取 conf，在组件构造期调用一次。 */
 const readState = (): PrivacyState => {
-    const state = allOn();
+    const state = defaults();
 
     try {
         const xhr = new XMLHttpRequest();
@@ -114,46 +122,58 @@ const readState = (): PrivacyState => {
         const data = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
 
         for (const k of KEYS) {
-            const v = data[k];
+            const b = toBool(data[k]);
 
-            if (typeof v === 'boolean') {
-                state[k] = v;
-            } else if (typeof v === 'number') {
-                state[k] = v !== 0;
-            } else if (typeof v === 'string') {
-                state[k] = v !== '0' && v !== '' && v !== 'false';
+            if (typeof b === 'boolean') {
+                state[k] = b;
             }
         }
     } catch {
-        // 读不到就维持全开。
+        // 读不到就维持兜底值。
     }
 
     return state;
-};
-
-/** 整表 POST。异步发送，回调不回写、不重读。 */
-const pushState = (state: PrivacyState): void => {
-    try {
-        const body = KEYS.map((k) => `${k}=${state[k] ? 1 : 0}`).join('&');
-        const xhr = new XMLHttpRequest();
-
-        xhr.open('POST', ENDPOINT, true);
-        xhr.setRequestHeader('Content-Type', 'text/plain');
-        xhr.send(body);
-    } catch {
-        // 网络层失败不影响本地视觉状态。
-    }
 };
 
 export const Privacy = () => {
     // 构造期同步求值：初值即真值，没有第二帧可跳。
     const [state, setState] = createSignal<PrivacyState>(readState());
 
-    const toggle = (key: PrivacyKey, checked: boolean) => {
-        const next = { ...state(), [key]: checked };
+    /**
+     * 一个开关 = 一次单键提交。
+     *
+     * 只发 `key=0|1`，不做整表回写：服务端从磁盘现值出发只覆盖这一个键，
+     * 并发请求由 CGI 的进程锁串行化，不会互相覆盖。
+     * 返回体只用来回校这一个键，没落盘就把 UI 纠正回真值。
+     */
+    const push = (key: PrivacyKey, checked: boolean): void => {
+        try {
+            const xhr = new XMLHttpRequest();
 
-        setState(next);
-        pushState(next);
+            xhr.open('POST', ENDPOINT, true);
+            xhr.setRequestHeader('Content-Type', 'text/plain');
+            xhr.onloadend = () => {
+                try {
+                    const data = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+                    const b = toBool(data[key]);
+
+                    if (typeof b === 'boolean' && b !== state()[key]) {
+                        setState({ ...state(), [key]: b });
+                    }
+                } catch {
+                    // 返回体异常就保留本地状态。
+                }
+            };
+            xhr.send(`${key}=${checked ? 1 : 0}`);
+        } catch {
+            // 发送失败：把这一个开关退回原值。
+            setState({ ...state(), [key]: !checked });
+        }
+    };
+
+    const toggle = (key: PrivacyKey, checked: boolean): void => {
+        setState({ ...state(), [key]: checked });
+        push(key, checked);
     };
 
     return (
@@ -196,7 +216,7 @@ export const Privacy = () => {
                         </For>
                     </div>
                     <p class={s.note}>
-                        网络层开关（DNS/VPN/IP/NTP/DHCP/局域网/明文协议/SNMP）即时生效。
+                        网络层开关在 raw 表层拦截（早于系统 REDIRECT），点一次落一次盘。
                     </p>
                 </div>
             </div>

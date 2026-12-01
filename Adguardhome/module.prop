@@ -1,8 +1,7 @@
 id=AdGuardHome
 name=Ad Guard Home For Android
-version=20261215
-versionCode=2026121501
+version=20261222
+versionCode=2026122201
 updateJson=https://raw.githubusercontent.com/vip-svip/AdGuardHome-SmartDNS-Merged/main/update.json
 author=vip-svip
-description=AdGuardHome + SmartDNS 合并模块。隐私页三层保护版 CGI（原子写 + 8 键白名单 + 变化计数 + 500ms 时间锁），service.sh 自愈白名单只保留 apps/upstream/privacy，已移除证书 / 脚本 / MITM 三套页面与系统 CA 安装。
-
+description=AdGuardHome + SmartDNS 合并模块。隐私页 v4：9 键白名单（含「模糊 IP 地址」），一个开关 = 一次单键提交，后端进程锁包住读改写，并发连点不丢更新、不互相覆盖，值未变不写盘；探测类 DROP 前移到 raw 表（早于 conntrack/NAT REDIRECT）；修正 raw_apply 命令展开缺漏导致的规则空挂，补齐 IPv6 兜底分支的全部开关规则；ICMP 探测不再硬编码成功、v6 不再挂无效 ICMPv4 类型、v4 filter 去掉恒失败的 ::1 规则（避免每次 apply 都掉进兜底路径）。

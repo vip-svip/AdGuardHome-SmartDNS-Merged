@@ -1101,8 +1101,13 @@ fi
     fi
 fi
 _privacy_cgi="$SCRIPT_DIR/webui/cgi-bin/privacy"
+# 运行目录被清空/首次启动未解压时回退到模块内副本：
+# httpd 服务的是 $SCRIPT_DIR/webui，两者必须是同一份，否则「装了新包但开机
+# 用的还是旧 CGI」—— 旧版没有「签名一致也要看链在不在」的判断，重启后直接
+# 认为已应用，开机一条隐私规则都不建。
+[ -f "$_privacy_cgi" ] || _privacy_cgi="$ADGPATH/scripts/webui/cgi-bin/privacy"
 if [ -f "$_privacy_cgi" ]; then
-    [ -f "$AGH_DIR/privacy.conf" ] || printf 'dns=1\nvpn=1\nip=1\nntp=1\ndhcp=1\nsmb=1\ntcp=1\nsnmp=1\n' > "$AGH_DIR/privacy.conf" 2>/dev/null
+    [ -f "$AGH_DIR/privacy.conf" ] || printf 'dns=1\nvpn=1\nip=1\nntp=1\ndhcp=1\nsmb=1\ntcp=1\nsnmp=1\nfuzz=0\n' > "$AGH_DIR/privacy.conf" 2>/dev/null
     sh "$_privacy_cgi" --apply >/dev/null 2>&1 &
 fi
 # VPN DNS 共存：把 AGH 端口注入常见 VPN / 内核代理的 nameserver，
