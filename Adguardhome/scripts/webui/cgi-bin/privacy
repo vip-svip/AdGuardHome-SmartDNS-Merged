@@ -421,19 +421,43 @@ apply() {
 # ---- v4.1 锁原语 ----
 # 目录锁只有两条铁律：
 #   1) 临界区必须短（conf 锁里只有 awk + mv，毫秒级）；
-#   2) 正常路径永不强清。只有「锁目录里的 pid 已经不是活进程」才回收死锁。
+#   2) 正常路径永不强清。只有「锁目录里的 pid 已经不是本脚本」才回收死锁。
 # 旧实现的 100×0.02s=2s 上限 + 超时 rm -rf，是把互斥本身拆了：
 # 第三个请求进来时前一个还在 apply，锁被抢走后两个进程同时写，于是最后一个丢。
+#
+# v4.2 补一条真机撞到的洞：pid 会被复用。apply 进程异常退出后，锁目录里的
+# pid 被系统分给了别的进程，`kill -0` 一直成功 → 死锁永远不清 → 之后所有
+# apply 都打「ALOCK busy, owner will converge」然后跳过，开关点下去 conf
+# 变了、规则和映射却停在旧值（reach 关不掉就是这么来的）。
+# 所以回收判定改成：「pid 活着 且 /proc/<pid>/cmdline 里确实含 privacy」
+# 才算真持有者；否则，或锁年龄超过 300 秒，直接回收。
+_reap() {
+    _d="$1"
+    [ -d "$_d" ] || return 0
+    _p=$(cat "$_d/pid" 2>/dev/null)
+    _now=$(date +%s 2>/dev/null); [ -n "$_now" ] || _now=0
+    _mt=$(stat -c %Y "$_d" 2>/dev/null); [ -n "$_mt" ] || _mt="$_now"
+    _age=$(( _now - _mt ))
+    _alive=0
+    if [ -n "$_p" ] && kill -0 "$_p" 2>/dev/null; then
+        if grep -qa 'privacy' "/proc/$_p/cmdline" 2>/dev/null; then
+            _alive=1
+        fi
+    fi
+    if [ "$_alive" = "0" ] || [ "$_age" -gt 300 ]; then
+        rm -rf "$_d" 2>/dev/null
+        return 0
+    fi
+    return 1
+}
+
 _lock_try() {
     _d="$1"; _max="${2:-250}"; _n=0
     while ! mkdir "$_d" 2>/dev/null; do
         _n=$((_n+1))
+        [ $(( _n % 100 )) -eq 0 ] && _reap "$_d"
         if [ "$_n" -ge "$_max" ]; then
-            _p=$(cat "$_d/pid" 2>/dev/null)
-            if [ -n "$_p" ] && ! kill -0 "$_p" 2>/dev/null; then
-                rm -rf "$_d" 2>/dev/null
-                mkdir "$_d" 2>/dev/null && { echo $$ > "$_d/pid" 2>/dev/null; return 0; }
-            fi
+            _reap "$_d" && mkdir "$_d" 2>/dev/null && { echo $$ > "$_d/pid" 2>/dev/null; return 0; }
             return 1
         fi
         sleep 0.02 2>/dev/null || sleep 1
