@@ -55,8 +55,10 @@ dns:
   cache_optimistic: true
   cache_optimistic_answer_ttl: 30s
   cache_optimistic_max_age: 12h
-  bogus_nxdomain:
-    - 0.0.0.0
+  # 2026-12-01 撤回：bogus_nxdomain 填 0.0.0.0 会把运营商 DNS 对合法域名
+  # 返回的 0.0.0.0（黑洞式回复）强制转成 NXDOMAIN，log.snssdk.com 因此在
+  # 红米上被判死（AGH 直查 rcode=3）。该字段保持为空，投毒由上游层解决。
+  bogus_nxdomain: []
   aaaa_disabled: false
   enable_dnssec: false
   edns_client_subnet:
