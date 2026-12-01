@@ -1,4 +1,4 @@
-﻿http:
+http:
   pprof:
     port: 62761
     enabled: false
@@ -9,7 +9,7 @@
       - GET /dns-query/{ClientID}
       - POST /dns-query/{ClientID}
     insecure_enabled: false
-  address: 0.0.0.0:6666
+  address: 0.0.0.0:9090
   session_ttl: 30d
 users:
   - name: root

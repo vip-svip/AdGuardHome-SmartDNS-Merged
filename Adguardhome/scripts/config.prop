@@ -39,12 +39,12 @@ agh_pass=root
 #   keep     完全不碰 v6（等于放弃 v6 的 DNS 过滤）。
 v6_dns=auto
 
-# SmartDNS 面板（9999）的登录账号，sd_suspend_guard 用它查「请求处理是否暂停」。
+# SmartDNS 面板（9091）的登录账号，sd_suspend_guard 用它查「请求处理是否暂停」。
 # 在面板里改过密码的话，记得同步这里。
 sd_user=root
 sd_pass=root
 
-# 面板访问防护：1（默认）= AGH 6666 / smartdns 9999 / 上游管理 6081 三个面板
+# 面板访问防护：1（默认）= AGH 9090 / smartdns 9091 / 上游管理 6081 三个面板
 # 只允许本机与 wlan0 所在局域网网段访问，其他来源 iptables DROP；
 # 0 = 关闭防护（恢复局域网裸奔，不建议）。改动由守护循环 5 秒内自动生效。
 panel_lan_only=1

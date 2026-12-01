@@ -45,7 +45,7 @@ if [ -f "$CONF_PROP" ]; then
     [ -n "$agh_pass" ] && AGH_PASS="$agh_pass"
 fi
 AGH_PORT=$(grep -A4 '^http:' "$YAML" 2>/dev/null | grep -oE ':[0-9]{2,5}' | head -1 | tr -dc '0-9')
-[ -n "$AGH_PORT" ] || AGH_PORT=6666
+[ -n "$AGH_PORT" ] || AGH_PORT=9090
 API="http://127.0.0.1:$AGH_PORT/control/rewrite"
 
 api() { curl -s -m 8 -u "$AGH_USER:$AGH_PASS" "$@" 2>/dev/null; }

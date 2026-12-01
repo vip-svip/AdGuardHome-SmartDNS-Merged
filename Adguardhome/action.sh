@@ -23,7 +23,7 @@ if [ -x "$AGH_DIR/scripts/iptables.sh" ]; then
     sh "$AGH_DIR/scripts/iptables.sh" --once >/dev/null 2>&1
     echo "[修正] iptables 链已重建"
 fi
-_n=$(iptables -t nat -S ADGUARD 2>/dev/null | grep -c REDIRECT)
+_n=$(( $(iptables -t nat -S ADGUARD 2>/dev/null | grep -c REDIRECT) + $(iptables -t nat -S ADGUARDB 2>/dev/null | grep -c REDIRECT) ))
 echo "nat REDIRECT 条数=$_n"
 
 # ---------- 3. 服务没起就拉 ----------
@@ -45,7 +45,7 @@ iptables $IPT_W -N AGH_WEBUI 2>/dev/null
 iptables $IPT_W -F AGH_WEBUI 2>/dev/null
 iptables $IPT_W -A AGH_WEBUI -i lo -j RETURN 2>/dev/null
 [ -n "$_lan" ] && iptables $IPT_W -A AGH_WEBUI -s "$_lan" -j RETURN 2>/dev/null
-for _pt in 6666 9999 6081; do
+for _pt in 9090 9091 6081; do
     iptables $IPT_W -A AGH_WEBUI -p tcp --dport $_pt -j DROP 2>/dev/null
 done
 iptables $IPT_W -C INPUT -j AGH_WEBUI 2>/dev/null || iptables $IPT_W -A INPUT -j AGH_WEBUI 2>/dev/null
@@ -54,15 +54,15 @@ echo "[修正] 面板放行网段: ${_lan:-未取到}"
 # ---------- 5. 实测 ----------
 echo "=== 实测 ==="
 echo "解析 baidu : $(ping -c 1 -W 3 www.baidu.com 2>&1 | head -1)"
-echo "AGH 6666   : $(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:6666/login.html)"
-echo "SDU 9999   : $(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:9999/)"
+echo "AGH 9090   : $(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:9090/login.html)"
+echo "SDU 9091   : $(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:9091/)"
 echo "WEB 6081   : $(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1:6081/)"
 echo "外网       : $(curl -s -o /dev/null -m 8 -w '%{http_code} %{time_total}s' https://www.baidu.com)"
 
 # ---------- 6. 取端口并打开 ----------
 PORT=$(awk '/^http:/{f=1;next} /^[^[:space:]]/{f=0} f&&/^[[:space:]]+address:[[:space:]]/{print;exit}' "$YAML_FILE" 2>/dev/null \
        | sed -n 's/.*:\([0-9][0-9]*\)[[:space:]]*$/\1/p')
-[ -n "$PORT" ] || PORT=6666
+[ -n "$PORT" ] || PORT=9090
 # 打开浏览器用的必须是纯 IP，不能带 /24 掩码
 _lan_ip=$(ip -4 addr show wlan0 2>/dev/null | sed -n 's/.*inet \([0-9.]*\)\/.*/\1/p' | head -1)
 
@@ -75,7 +75,7 @@ else
     echo "打开：http://127.0.0.1:$PORT"
     am start -a android.intent.action.VIEW -d "http://127.0.0.1:$PORT" >/dev/null 2>&1
 fi
-echo "SmartDNS 管理 UI: http://127.0.0.1:9999 (账号 root/root)"
+echo "SmartDNS 管理 UI: http://127.0.0.1:9091 (账号 root/root)"
 echo "上游服务器管理:  http://127.0.0.1:6081/upstream-manage.html"
 echo "隐私防护设置:    http://127.0.0.1:6081/"
 echo "smartdns 主配置: $SD_CONF   (上游在 servers.conf)"

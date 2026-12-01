@@ -352,8 +352,8 @@ chmod 644 "$SCRIPT_DIR/webui/upstream-manage.html" 2>/dev/null
 unzip -oq "$ZIPFILE" 'tests/*' -d "$AGH_DIR" >/dev/null 2>&1
 chmod 755 "$AGH_DIR/tests"/*.sh 2>/dev/null
 
-# 上游管理页也放一份到 smartdns 静态站根：手机直接访问 9999/upstream-manage.html 也能打开
-# 同一份管理页也放进 SmartDNS 真实部署目录，手机上直接访问 9999/upstream-manage.html 也能开
+# 上游管理页也放一份到 smartdns 静态站根：手机直接访问 9091/upstream-manage.html 也能打开
+# 同一份管理页也放进 SmartDNS 真实部署目录，手机上直接访问 9091/upstream-manage.html 也能开
 SD_WWW="$AGH_DIR/smartdns/usr/share/smartdns/wwwroot"
 if [ -f "$SCRIPT_DIR/webui/upstream-manage.html" ] && [ -d "$SD_WWW" ]; then
     cp -f "$SCRIPT_DIR/webui/upstream-manage.html" "$SD_WWW/upstream-manage.html" 2>/dev/null

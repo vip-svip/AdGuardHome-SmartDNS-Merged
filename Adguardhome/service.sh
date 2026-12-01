@@ -368,7 +368,7 @@ sd_datadir_guard() {
 sd_suspend_guard() {
 
     if [ "${HAVE_CURL:-1}" != "1" ]; then
-        log "[WARN] 本机没有 curl，跳过 SmartDNS 挂起自检（请打开 9999 面板确认磁盘空间）。"
+        log "[WARN] 本机没有 curl，跳过 SmartDNS 挂起自检（请打开 9091 面板确认磁盘空间）。"
         return 0
     fi
     _bb=""
@@ -381,9 +381,9 @@ sd_suspend_guard() {
     [ -n "$_su" ] || _su=root
     [ -n "$_sp" ] || _sp=root
     _json=$(printf '{"username":"%s","password":"%s"}' "$_su" "$_sp")
-    _tok=$("$_bb" wget -qO- --post-data="$_json" --header='Content-Type: application/json' http://127.0.0.1:9999/api/auth/login 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
+    _tok=$("$_bb" wget -qO- --post-data="$_json" --header='Content-Type: application/json' http://127.0.0.1:9091/api/auth/login 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')
     [ -n "$_tok" ] || return 0
-    _ov=$("$_bb" wget -qO- --header="Authorization: Bearer $_tok" http://127.0.0.1:9999/api/stats/overview 2>/dev/null)
+    _ov=$("$_bb" wget -qO- --header="Authorization: Bearer $_tok" http://127.0.0.1:9091/api/stats/overview 2>/dev/null)
     case "$_ov" in
     *'"is_process_suspended":true'*|*'"free_disk_space":0'*|*'"database_size":0'*)
         log "[WARN] SmartDNS 数据目录不可用（磁盘守卫/建库失败），修复目录并重启 SmartDNS"
@@ -470,7 +470,7 @@ start_smartdns() {
         _i=$((_i+1))
     done
     if smartdns_running && sd_listening; then
-        [ "$lang" = "zh" ] && log "SmartDNS 启动成功 (chroot, :6053, UI :9999)。" || log "SmartDNS started (chroot, :6053, UI :9999)."
+        [ "$lang" = "zh" ] && log "SmartDNS 启动成功 (chroot, :6053, UI :9091)。" || log "SmartDNS started (chroot, :6053, UI :9091)."
         return 0
     fi
     [ "$lang" = "zh" ] && log "SmartDNS 启动失败（AGH 将回退 fallback DoH）。" || log "SmartDNS failed to start, AGH will use fallback DoH."
@@ -755,7 +755,7 @@ sync_sd_wwwroot
 # ---------------------------------------------------------------
 agh_api_port() {
     _ap=$(awk '/^http:/{f=1;next} f&&/^[^[:space:]]/{exit} f&&/^[[:space:]]*address:/{print $2;exit}' "$BIN_DIR/AdGuardHome.yaml" 2>/dev/null | sed 's/.*://')
-    case "$_ap" in ''|*[!0-9]*) _ap=6666 ;; esac
+    case "$_ap" in ''|*[!0-9]*) _ap=9090 ;; esac
     printf '%s' "$_ap"
 }
 agh_api_user() { printf '%s' "${agh_user:-root}"; }
@@ -815,7 +815,7 @@ agh_filter_heal() {
     command -v curl >/dev/null 2>&1 || return 0
     _port=$(awk '/^http:/{f=1;next} f&&/^[^[:space:]]/{exit} f&&/^[[:space:]]*address:/{print $2;exit}' "$BIN_DIR/AdGuardHome.yaml" 2>/dev/null)
     _port=${_port##*:}
-    [ -n "$_port" ] || _port=6666
+    [ -n "$_port" ] || _port=9090
     _u=$(sed -n 's/^[[:space:]]*agh_user=//p' "$SCRIPT_DIR/config.prop" 2>/dev/null)
     _p=$(sed -n 's/^[[:space:]]*agh_pass=//p' "$SCRIPT_DIR/config.prop" 2>/dev/null)
     [ -n "$_u" ] || _u=root
