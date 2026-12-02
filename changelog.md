@@ -1,3 +1,14 @@
+## 20261202
+- **AGH 面板侧栏「SmartDNS」入口打不开** —— 安卓侧 SmartDNS 面板实际在 `9091`，但 `src/client_v2/src/common/ui/Menu/Menu.tsx` 与编译产物里写死 `http://127.0.0.1:6080`，从 AGH 面板（9090）点过去是空端口。
+  - 安卓版二进制已把该串改为 `http://127.0.0.1:9091`（等长替换，体积不变），Windows 版保持 `6080`（那边 SmartDNS 就在 6080）
+  - 实测：面板下发的 `main.b811fa0220502540d892.js` 里已是 `href=http://127.0.0.1:9091`
+- **SmartDNS 侧栏「AdGuard Home」端口自适应** —— 前端 chunk 写死 `40251`，而各机 yaml 的 `http.address` 是 `9090` / 自定义，点进去空端口。
+  - `service.sh` 新增 `sync_sd_sidebar_link()`，复用 `agh_api_port()` 按本机端口改写 chunk，端口一致则跳过（幂等）
+  - 一份 wwwroot 适配所有机器，重装不回退
+- **privacy CGI 的 `AGH_API` 自适应** —— 原来写死 `40251`，端口不对的机器上 `rewrite/enable|disable` 全部静默失败，表现「开关看着开了、实际一条没落」。
+  - 改为运行时读 yaml 的 `http.address`，读不到才回落 `40251`
+  - 实测：`safebrowsing` / `parental` 已能被真正关闭（返回 `{"enabled":false}`）
+- **版本号** —— `20261202` / `versionCode 2026120201`；AGH 二进制 `-X version=v2026-12-02`。
 ## 20261216
 - **浮层去掉重复标题** —— `scripts/webui/upstream-manage.html` 增加 iframe 检测：
   - `if(window.self!==window.top){document.documentElement.classList.add('embedded')}`
@@ -127,3 +138,4 @@
 - 拦截了最近疯传的小米云控后门漏洞以及努比亚云控，优化了旧有规则的误杀
 - 优化了Iptables脚本，精准放行自身流量避免自噬打崩自身
 - 最近这一个月都在疯狂优化AGH核心稳定性，后面我再考虑把规则优化一下
+

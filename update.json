@@ -1,6 +1,6 @@
 {
-  "version": "20261224",
-  "versionCode": 2026122401,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261224/AGH_v20261224.zip",
-  "changelog": "[20261224] 隐私页 v4.2：新增第 10 键「直连可达」。真机诊断（sky2 + Windows 双机对照）确认本机所有 DNS 应答被运营商改写：www.google.com -> 185.45.5.35 / 104.244.42.197（Twitter 段），www.youtube.com -> 69.171.235.22（Facebook 段）+ 2001::1，www.wikipedia.org -> 2001::1；连国内 DoH 1.12.12.12 / 223.5.5.5 也返回同样毒值。开关开启后，reach-sync.sh 按 /data/adb/agh/reach.map 对每个 IP 做 TCP 443 探活，只把连得通的真实 IP 写成 smartdns 静态 address 映射，绕开污染应答；TCP/UDP 出口不变，无隧道、无中转、不走代理。开机自动重建，映射无变化不重启 SmartDNS。实测 sky2 开启后 github.com 200（20.27.177.113）、api.github.com 301、baidu 200。"
+  "version": "20261202",
+  "versionCode": 2026120201,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261202/AGH_v20261202.zip",
+  "changelog": "[20261202] 1) AGH 面板侧栏「SmartDNS」入口：安卓侧 SmartDNS 面板实际在 9091，前端产物里写死 http://127.0.0.1:6080，点进去是空端口；安卓版二进制已改为 9091，Windows 版保持 6080。2) SmartDNS 侧栏「AdGuard Home」自适应：service.sh 新增 sync_sd_sidebar_link()，按 yaml 的 http.address 改写 chunk，一份 wwwroot 适配 9090 / 40251 / 自定义端口。3) privacy CGI 的 AGH_API 不再写死 40251，运行时读 yaml，修「隐私开关看着开了、实际没落规则」。4) 版本号 v2026-12-02。"
 }

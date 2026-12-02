@@ -1,7 +1,7 @@
 id=AdGuardHome
 name=Ad Guard Home For Android
-version=20261224
-versionCode=2026122401
+version=20261202
+versionCode=2026120201
 updateJson=https://raw.githubusercontent.com/vip-svip/AdGuardHome-SmartDNS-Merged/main/update.json
 author=vip-svip
 description=AdGuardHome http://127.0.0.1:9090 账号 root 密码 root | SmartDNS http://127.0.0.1:9091 账号 root 密码 root
