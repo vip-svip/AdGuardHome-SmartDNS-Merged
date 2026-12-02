@@ -761,6 +761,28 @@ agh_api_port() {
 agh_api_user() { printf '%s' "${agh_user:-root}"; }
 agh_api_pass() { printf '%s' "${agh_pass:-root}"; }
 
+# ---------------------------------------------------------------
+# SmartDNS 面板侧栏「AdGuard Home」那一项，在前端构建产物里写死成
+# http://127.0.0.1:40251。但面板端口是 yaml 里 http.address 说了算：
+# 老版本装的是 9090，40251 是某次改版后的值，改版没同步到所有机器上来。
+# 端口对不上时点进去就是空端口 / 连接被拒，看起来像「侧栏坏了」。
+# 一份 wwwroot 要在所有机器上用，就不能把端口焊死，启动时按本机实际端口改写。
+# 定位方式是 key:"adguardhome" 到 href 之间的短窗口，不会碰到别的链接。
+# ---------------------------------------------------------------
+sync_sd_sidebar_link() {
+    _chunk="$SD_DIR/usr/share/smartdns/wwwroot/_next/static/chunks/c810cf60f955d2e8.js"
+    [ -f "$_chunk" ] || return 0
+    _port=$(agh_api_port)
+    [ -n "$_port" ] || return 0
+    _cur=$(sed -n 's/.*key:"adguardhome"[^}]*href:"http:\/\/127\.0\.0\.1:\([0-9][0-9]*\)".*/\1/p' "$_chunk" 2>/dev/null | head -1)
+    [ -n "$_cur" ] || return 0
+    [ "$_cur" = "$_port" ] && return 0
+    sed -i "s#\(key:\"adguardhome\"[^}]*href:\"http://127\.0\.0\.1:\)[0-9][0-9]*#\1$_port#" "$_chunk" 2>/dev/null
+    [ "$lang" = "zh" ] && log "SmartDNS 侧栏 AdGuard Home 链接已按本机面板端口同步：$_cur -> $_port" \
+                        || log "SmartDNS sidebar AdGuard Home link retargeted: $_cur -> $_port"
+}
+sync_sd_sidebar_link
+
 sd_health_guard() {
     if ! net_up; then
         [ "$lang" = "zh" ] && log "[INFO] 当前没有默认路由（未联网 / 飞行模式），跳过 DNS 健康检查。" \
