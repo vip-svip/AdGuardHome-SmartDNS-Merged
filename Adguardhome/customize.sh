@@ -454,13 +454,17 @@ if [ -d "$SD_BAK" ]; then
         cp -f "$SD_BAK/smartdns.conf" "$SD_ETC/smartdns.conf" 2>/dev/null
         chmod 644 "$SD_ETC/smartdns.conf" 2>/dev/null
     fi
-    # 加密上游：用户改过的优先，绝不覆盖
-    if [ -s "$SD_BAK/encrypted.conf" ]; then
+    # 加密上游：用户改过的优先，绝不覆盖。
+    # 判 -f 不是 -s：用户把条目全删光（只剩注释/0 字节）就是「明确关掉
+    # 全部加密上游」，-s 会把这种合法状态当"备份为空"跳过恢复，然后被
+    # 包内模板覆盖回去 —— 表现就是「关了重启又变回来」。
+    if [ -f "$SD_BAK/encrypted.conf" ]; then
         cp -f "$SD_BAK/encrypted.conf" "$SD_ETC/encrypted.conf" 2>/dev/null
         chmod 644 "$SD_ETC/encrypted.conf" 2>/dev/null
     fi
-    # 按域名分流规则：用户改过的优先；用户没动过则用包内新模板（含新增默认规则）
-    if [ -s "$SD_BAK/domain-rules.conf" ] && grep -q '^[[:space:]]*domain-rules[[:space:]]' "$SD_BAK/domain-rules.conf" 2>/dev/null; then
+    # 按域名分流规则：用户改过的优先；用户没动过则用包内新模板（含新增默认规则）。
+    # 同上，判 -f：用户把规则全注释掉也是有效配置，不能被模板还原。
+    if [ -f "$SD_BAK/domain-rules.conf" ]; then
         cp -f "$SD_BAK/domain-rules.conf" "$SD_ETC/domain-rules.conf" 2>/dev/null
         chmod 644 "$SD_ETC/domain-rules.conf" 2>/dev/null
     fi

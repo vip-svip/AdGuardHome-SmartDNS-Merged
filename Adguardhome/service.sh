@@ -1130,6 +1130,27 @@ _privacy_cgi="$SCRIPT_DIR/webui/cgi-bin/privacy"
 [ -f "$_privacy_cgi" ] || _privacy_cgi="$ADGPATH/scripts/webui/cgi-bin/privacy"
 if [ -f "$_privacy_cgi" ]; then
     [ -f "$AGH_DIR/privacy.conf" ] || printf 'dns=1\nvpn=1\nip=1\nntp=1\ndhcp=1\nsmb=1\ntcp=1\nsnmp=1\nfuzz=0\nreach=0\n' > "$AGH_DIR/privacy.conf" 2>/dev/null
+    # ---- privacy.conf 一次性迁移（v2）----
+    # 老版本首次生成 conf 时 dhcp 默认写的 0，那条「DROP udp/67」不建：
+    # 路由器每次下发 DHCP 都能把 DNS 改回运营商地址，表现就是「换网后
+    # 拦截全失效、以前打得开的站打不开」。新装默认已经是 1，但存量设备
+    # 的 conf 早就落盘了，不会自己变 —— 这里补一次。
+    # 用独立版本戳（不写进 conf）：save_conf 重写 conf 会把注释抹掉，
+    # 写在 conf 里会导致每次重启都重复迁移、把用户手动关掉的开关又打开。
+    _pv="$AGH_DIR/.privacy_v"
+    if [ ! -f "$_pv" ]; then
+        if [ -f "$AGH_DIR/privacy.conf" ]; then
+            # 缺键补默认（已有的值不动）
+            for _k in dns=1 vpn=1 ip=1 ntp=1 dhcp=1 smb=1 tcp=1 snmp=1 fuzz=0 reach=0; do
+                _kn="${_k%%=*}"
+                grep -q "^${_kn}=" "$AGH_DIR/privacy.conf" 2>/dev/null || printf '%s\n' "$_k" >> "$AGH_DIR/privacy.conf"
+            done
+            # 旧默认 dhcp=0 → 1（只此一次）
+            sed -i 's/^dhcp=0$/dhcp=1/' "$AGH_DIR/privacy.conf" 2>/dev/null
+            chmod 644 "$AGH_DIR/privacy.conf" 2>/dev/null
+        fi
+        echo 2 > "$_pv" 2>/dev/null
+    fi
     sh "$_privacy_cgi" --apply >/dev/null 2>&1 &
 fi
 # VPN DNS 共存：把 AGH 端口注入常见 VPN / 内核代理的 nameserver，
