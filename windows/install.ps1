@@ -99,6 +99,26 @@ if (Test-Path -LiteralPath $sdExe) {
         Copy-Item -LiteralPath $webSrc -Destination $webDst -Recurse -Force
         $n = (Get-ChildItem -LiteralPath $webDst -Recurse -File -ErrorAction SilentlyContinue).Count
         Ok "面板资源已拷入：$n 个文件"
+
+        # 侧栏「AdGuard Home」那一项在安卓那份构建产物里写死成
+        # http://127.0.0.1:40251（某台 Android 设备随机分配的 AGH 端口）。
+        # Windows 的 AGH 面板在 3000，原样拷过来点进去是个空端口。
+        # 源文件不动（安卓那边端口没错），只在 Windows 侧拷完之后改写。
+        $aghPanelPort = 3000
+        $linkChunk = Join-Path $webDst '_next\static\chunks\c810cf60f955d2e8.js'
+        if (Test-Path -LiteralPath $linkChunk) {
+            $t = [IO.File]::ReadAllText($linkChunk, [Text.UTF8Encoding]::new($false))
+            $patched = [regex]::Replace(
+                $t,
+                '(key:"adguardhome".{0,200}?href:"http://127\.0\.0\.1:)\d+',
+                ('${1}' + $aghPanelPort))
+            if ($patched -ne $t) {
+                [IO.File]::WriteAllText($linkChunk, $patched, [Text.UTF8Encoding]::new($false))
+                Ok "侧栏 AdGuard Home 链接已指向 127.0.0.1:$aghPanelPort"
+            } else {
+                Warn "侧栏 AGH 链接未匹配到，可能需要手动检查 $linkChunk"
+            }
+        }
     } else {
         Warn "没找到 $webSrc，6080 打开会是 404"
     }
