@@ -249,18 +249,22 @@ func (a *App) handleUpstream(w http.ResponseWriter, r *http.Request) {
 		list := a.cfg.Upstreams()
 		out := make([]map[string]any, 0, len(list))
 		for i, u := range list {
-			host, port := splitUpstream(u)
+			host, port, proto := splitUpstream(u)
+			security := "Not Applicable"
+			if proto == "https" || proto == "tls" || proto == "quic" {
+				security = "Secure"
+			}
 			out = append(out, map[string]any{
 				"id":                  i + 1,
 				"name":                u,
 				"address":             host,
-				"host":                u,
+				"host":                host,
 				"ip":                  host,
 				"port":                port,
-				"protocol":            "udp",
-				"server_type":         "UDP",
-				"security":            "None",
-				"status":              "Enabled",
+				"protocol":            proto,
+				"server_type":         proto,
+				"security":            security,
+				"status":              "Normal",
 				"enabled":             true,
 				"remark":              "",
 				"query_success_rate":  100,
@@ -390,12 +394,40 @@ func upstreamFromBody(b map[string]any) string {
 	return str(b["server"], b["name"], b["value"])
 }
 
-// splitUpstream 拆 host / port，默认 53。
-func splitUpstream(u string) (string, int) {
-	if h, p, err := net.SplitHostPort(u); err == nil {
-		return h, intOfString(p)
+// splitUpstream 拆 host / port / 协议。
+// 必须认得 URL 形式（https://host/dns-query、tls://host），否则 "https" 会被
+// 当成主机名、"//dns.alidns.com/dns-query" 被当成端口，面板上就显示成 ip=https。
+func splitUpstream(u string) (string, int, string) {
+	s := strings.TrimSpace(u)
+	lower := strings.ToLower(s)
+
+	if i := strings.Index(lower, "://"); i >= 0 {
+		scheme := lower[:i]
+		rest := s[i+3:]
+		// 去掉 /dns-query 之类的路径与查询串
+		if j := strings.IndexAny(rest, "/?#"); j >= 0 {
+			rest = rest[:j]
+		}
+		proto := scheme
+		port := 53
+		switch scheme {
+		case "https", "doh":
+			proto, port = "https", 443
+		case "tls", "dot":
+			proto, port = "tls", 853
+		case "quic", "doq":
+			proto, port = "quic", 853
+		}
+		if h, p, err := net.SplitHostPort(rest); err == nil {
+			return h, intOfString(p), proto
+		}
+		return rest, port, proto
 	}
-	return u, 53
+
+	if h, p, err := net.SplitHostPort(s); err == nil {
+		return h, intOfString(p), "udp"
+	}
+	return s, 53, "udp"
 }
 
 func intOfString(s string) int {
