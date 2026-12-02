@@ -1,6 +1,6 @@
 {
-  "version": "20261222",
-  "versionCode": 2026122201,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/v20261222/AGH_v20261222.zip",
-  "changelog": "[20261222] 隐私页 v4.1：开关改回源码语义——一个开关 = 一次单键原子提交。CGI 拆双锁（LK 毫秒级读改写 / ALOCK apply 串行并合，死锁按 pid 判活、正常路径不强清），删除 .privacy_resp 缓存与 privacy.html 内联改写，GET 直读 conf；开机幂等加链存在性检查，重启后规则自动重建；service.sh 的 _privacy_cgi 增加模块内副本回退。前端删掉排队与整表回校，只回校本键。真机 sky2/PJD110 验证：三单键并发全落盘、连点四个全落盘、锁无残留、全开 filter4=13 raw4=13 filter6=13 raw6=11。"
+  "version": "20261202",
+  "versionCode": 2026120201,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261202/AdGuardHome-SmartDNS-Merged-20261202.zip",
+  "changelog": "[20261202] AGH 侧栏「SmartDNS」入口：安卓版 6080→9091，修点开空白；SmartDNS 侧栏「AdGuard Home」：service.sh 新增 sync_sd_sidebar_link() 按 yaml http.address 自动对齐端口；privacy CGI 的 AGH_API 改为运行时读 yaml（不再写死 40251），修两个隐私开关看似开启实际不落规则；版本号 20261202 / versionCode 2026120201。"
 }
