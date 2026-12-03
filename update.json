@@ -1,6 +1,6 @@
 {
-  "version": "20261202",
-  "versionCode": 2026120201,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261202/AdGuardHome-SmartDNS-Merged-20261202.zip",
-  "changelog": "[20261202] AGH 侧栏「SmartDNS」入口：安卓版 6080→9091，修点开空白；SmartDNS 侧栏「AdGuard Home」：service.sh 新增 sync_sd_sidebar_link() 按 yaml http.address 自动对齐端口；privacy CGI 的 AGH_API 改为运行时读 yaml（不再写死 40251），修两个隐私开关看似开启实际不落规则；版本号 20261202 / versionCode 2026120201。"
+  "version": "20261203",
+  "versionCode": 2026120301,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261203/AdGuardHome-SmartDNS-Merged-20261203.zip",
+  "changelog": "[20261203] Windows smartdns：github.com / www.github.com 的单条 A 应答改为扩展成 4 条候选并按实时 TCP 可达性重排，修 Edge 报 ERR_CONNECTION_TIMED_OUT；上游 DoH 返回的死 IP 不再被原样下发。其余域名仍走原有 tcp:443 排序，行为不变。版本号 v2026-12-03。"
 }
