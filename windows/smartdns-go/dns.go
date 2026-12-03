@@ -646,6 +646,8 @@ var githubFallbackIPs = []string{
 	"140.82.113.3",
 	"140.82.114.3",
 	"140.82.121.3",
+	"20.205.243.166",
+	"20.6.7.16",
 }
 
 var (
@@ -740,7 +742,7 @@ func rankGithubIPs() []string {
 		wg.Add(1)
 		go func(ip string) {
 			defer wg.Done()
-			ok := probeTCP(ip, 500*time.Millisecond)
+			ok := probeHTTPS(ip, "github.com", 1500*time.Millisecond)
 			mu.Lock()
 			if ok {
 				good = append(good, ip)
