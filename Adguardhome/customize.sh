@@ -340,7 +340,10 @@ fi
 chmod 755 "$SCRIPT_DIR/webui/cgi-bin"/* 2>/dev/null
 chmod 644 "$SCRIPT_DIR/webui"/*.html 2>/dev/null
 # 校验关键 CGI 是否齐全，缺一个就明确记日志（装机时能在 magisk 安装日志里看到）
-for _c in privacy privacy-page certs scripts mitm apps upstream; do
+# 白名单固定三个：privacy（隐私开关 --apply 执行体）、apps（应用列表）、upstream（上游管理）。
+# privacy-page / certs / scripts / mitm 四套页面已整体下线，源码里不存在，不再校验，
+# 否则每次刷机都刷四行假的 WARN，看起来像包残缺。
+for _c in apps privacy upstream; do
     if [ ! -f "$SCRIPT_DIR/webui/cgi-bin/$_c" ]; then
         ui_print "- WARN: CGI missing after install: $_c"
     fi
@@ -392,17 +395,9 @@ if [ -d "$ADGPATH/certs" ] && [ ! "$ADGPATH" = "$MODPATH" ]; then
 fi
 chmod 644 "$MODPATH"/certs/*.crt 2>/dev/null
 chmod 600 "$MODPATH"/certs/*.key 2>/dev/null
-# 安装阶段的 CA 注入：脚本本体只解到 $AGH_DIR/scripts，$MODPATH/scripts 里没有它，
-# 所以两个位置都试，MODDIR 始终指向正在安装的 $MODPATH。
-_cert_installer=""
-for _ci in "$MODPATH/scripts/certs_install.sh" "$AGH_DIR/scripts/certs_install.sh"; do
-    [ -f "$_ci" ] && { _cert_installer="$_ci"; break; }
-done
-if [ -n "$_cert_installer" ]; then
-    MODDIR="$MODPATH" sh "$_cert_installer" 2>&1 | while read -r _l; do ui_print "$_l"; done
-else
-    ui_print "- WARN: certs_install.sh not found, CA overlay skipped"
-fi
+# 安装阶段的 CA 注入已下线：service.sh 侧不再调用 certs_install.sh，系统证书库保持原样。
+# certs/system/etc/security/cacerts 只作为模块 overlay 模板存在，由 KSU/Magisk 挂载接管，
+# 不需要安装期执行任何脚本，因此这里也不再有 certs_install.sh 的查找与告警。
 
 # 升级前备份用户的 SmartDNS 配置（含自加的上游服务器），解压后恢复
 SD_ETC="$AGH_DIR/smartdns/etc/smartdns"

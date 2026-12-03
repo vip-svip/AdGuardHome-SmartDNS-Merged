@@ -1469,28 +1469,19 @@ filtering:
   safebrowsing_block_host: standard-block.dns.adguard.com
   rewrites:
     - domain: github.com
-      answer: 140.82.112.3
+      answer: 140.82.121.4
       enabled: true
-    - domain: github.com
-      answer: 20.27.177.113
-      enabled: true
-    - domain: api.github.com
-      answer: 20.205.243.166
+    - domain: www.github.com
+      answer: 140.82.121.4
       enabled: true
     - domain: api.github.com
-      answer: 140.82.112.3
+      answer: 140.82.121.4
       enabled: true
     - domain: gist.github.com
-      answer: 20.205.243.166
-      enabled: true
-    - domain: gist.github.com
-      answer: 140.82.112.3
+      answer: 140.82.121.4
       enabled: true
     - domain: codeload.github.com
-      answer: 20.205.243.166
-      enabled: true
-    - domain: codeload.github.com
-      answer: 140.82.112.3
+      answer: 140.82.121.4
       enabled: true
     - domain: github.global.ssl.fastly.net
       answer: 151.101.1.6
