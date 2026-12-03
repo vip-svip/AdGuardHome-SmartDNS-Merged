@@ -24,11 +24,11 @@ type cacheEntry struct {
 
 // Cache 是 TTL 缓存，按 qname+qtype+qclass 做键。
 type Cache struct {
-	mu    sync.RWMutex
-	m     map[string]cacheEntry
-	max   int
-	hits  int64
-	miss  int64
+	mu   sync.RWMutex
+	m    map[string]cacheEntry
+	max  int
+	hits int64
+	miss int64
 }
 
 func newCache() *Cache { return &Cache{m: make(map[string]cacheEntry), max: 20000} }
@@ -230,7 +230,7 @@ func (s *DNSServer) resolve(q []byte, client string) []byte {
 	}
 	if resp, hit := s.cache.Get(q); hit {
 		s.stats.addCached()
-		resp = sortAnswers(resp)
+		resp = sortAnswers(resp, name)
 		return resp
 	}
 	resp, err := s.queryUpstream(q)
@@ -238,7 +238,7 @@ func (s *DNSServer) resolve(q []byte, client string) []byte {
 		return servfail(q)
 	}
 	s.cache.Put(q, resp)
-	resp = sortAnswers(resp)
+	resp = sortAnswers(resp, name)
 	return resp
 }
 
@@ -638,14 +638,239 @@ func dnsQuestion(msg []byte) (name string, qtype, qclass uint16, qend int, ok bo
 	return strings.ToLower(strings.Join(labels, ".")), qtype, qclass, off + 4, true
 }
 
+// githubFallbackIPs 是实测能真正完成 HTTPS 的 GitHub 前端地址。
+// 本出口对 github.com 的多数 A 记录做了 TCP 放行却在 HTTP 层丢包，
+// 所以兜底表只收「HEAD 请求能拿到 2xx/3xx」的 IP，按可用性排序。
+var githubFallbackIPs = []string{
+	"140.82.121.4",
+	"140.82.113.3",
+	"140.82.114.3",
+	"140.82.121.3",
+}
+
+var (
+	fbMu  sync.Mutex
+	fbIP  string
+	fbExp time.Time
+)
+
+type probeRes struct {
+	ok  bool
+	exp time.Time
+}
+
+var (
+	probeMu    sync.Mutex
+	probeCache = map[string]probeRes{}
+)
+
+// cachedProbe 缓存探测结果 5 分钟，避免每条查询都重新握手。
+func cachedProbe(key string, fn func() bool) bool {
+	probeMu.Lock()
+	if e, ok := probeCache[key]; ok && time.Now().Before(e.exp) {
+		probeMu.Unlock()
+		return e.ok
+	}
+	probeMu.Unlock()
+	v := fn()
+	probeMu.Lock()
+	probeCache[key] = probeRes{v, time.Now().Add(90 * time.Second)}
+	probeMu.Unlock()
+	return v
+}
+
+func probeTCP(ip string, t time.Duration) bool {
+	return cachedProbe("tcp:"+ip, func() bool {
+		c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, "443"), t)
+		if err != nil {
+			return false
+		}
+		_ = c.Close()
+		return true
+	})
+}
+
+// probeHTTPS 发一个真实 HEAD 请求。只测 TCP 握手会选到「假活」节点：
+// 大量 GitHub IP 在这里握手成功但 HTTP 永远不回包。
+func probeHTTPS(ip, host string, t time.Duration) bool {
+	return cachedProbe("https:"+ip+":"+host, func() bool {
+		tr := &http.Transport{
+			TLSClientConfig: &tls.Config{ServerName: host, InsecureSkipVerify: true},
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{Timeout: t}).DialContext(ctx, "tcp", net.JoinHostPort(ip, "443"))
+			},
+			DisableKeepAlives: true,
+		}
+		defer tr.CloseIdleConnections()
+		c := &http.Client{
+			Transport: tr,
+			Timeout:   t,
+			CheckRedirect: func(*http.Request, []*http.Request) error {
+				return http.ErrUseLastResponse
+			},
+		}
+		req, err := http.NewRequest(http.MethodHead, "https://"+host+"/", nil)
+		if err != nil {
+			return false
+		}
+		resp, err := c.Do(req)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.StatusCode >= 200 && resp.StatusCode < 400
+	})
+}
+
+type aRR struct {
+	ttlOff int
+	rdata  int
+}
+
+// rankGithubIPs 按当前 TCP 可达性给候选地址排序，可连的排前面。
+// 这条链路上 GitHub 前端 IP 的好坏在分钟级翻转（刚才 200 的 IP 几分钟后
+// 443 直接黑洞），所以每次签发应答前用 500ms 快速探一遍，把坏的沉底，
+// 避免客户端卡在第一个地址上空等到超时。
+func rankGithubIPs() []string {
+	good := make([]string, 0, len(githubFallbackIPs))
+	bad := make([]string, 0, len(githubFallbackIPs))
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	for _, ip := range githubFallbackIPs {
+		wg.Add(1)
+		go func(ip string) {
+			defer wg.Done()
+			ok := probeTCP(ip, 500*time.Millisecond)
+			mu.Lock()
+			if ok {
+				good = append(good, ip)
+			} else {
+				bad = append(bad, ip)
+			}
+			mu.Unlock()
+		}(ip)
+	}
+	wg.Wait()
+	return append(good, bad...)
+}
+
+// expandGithub 把 github.com / www.github.com 的单条 A 应答扩成多条候选。
+//
+// 这个出口对 GitHub 前端 IP 的可用性在分钟级剧烈变化：同一个 IP 刚才
+// 还能 200，几分钟后 443 直接无响应；curl / Go 能过而 Edge 超时的情况
+// 也反复出现。任何"探测后只发一条"都会周期性失效，所以这里直接下发
+// 整组实测地址，由浏览器按顺序自行回落 —— 把"整站打不开"降级为
+// "偶尔多一次重试"。
+//
+// 只追加 A 记录（compress 指针指回 offset 12 的 qname），其余报文
+// 结构、Additional（含 EDNS0 OPT）原样保留。
+func expandGithub(resp []byte, ansEnd int, list []aRR, ips []string) []byte {
+	if ansEnd <= 0 || ansEnd > len(resp) || len(list) == 0 || len(ips) == 0 {
+		return resp
+	}
+	first := list[0]
+	ttl := binary.BigEndian.Uint32(resp[first.ttlOff : first.ttlOff+4])
+	if ttl > 30 {
+		ttl = 30
+		binary.BigEndian.PutUint32(resp[first.ttlOff:first.ttlOff+4], ttl)
+	}
+	if ip := net.ParseIP(ips[0]).To4(); ip != nil {
+		copy(resp[first.rdata:first.rdata+4], ip)
+	}
+
+	extra := 0
+	out := make([]byte, 0, len(resp)+16*len(ips))
+	out = append(out, resp[:ansEnd]...)
+	for _, s := range ips[1:] {
+		ip := net.ParseIP(s).To4()
+		if ip == nil {
+			continue
+		}
+		out = append(out, 0xC0, 0x0C, 0x00, 0x01, 0x00, 0x01)
+		var tb [4]byte
+		binary.BigEndian.PutUint32(tb[:], ttl)
+		out = append(out, tb[:]...)
+		out = append(out, 0x00, 0x04)
+		out = append(out, ip...)
+		extra++
+	}
+	out = append(out, resp[ansEnd:]...)
+
+	an := binary.BigEndian.Uint16(out[6:8])
+	binary.BigEndian.PutUint16(out[6:8], an+uint16(extra))
+	return out
+}
+
+// isGitHubMain 只认 github.com / www.github.com。
+// codeload / api / raw / gist 各自有独立节点，绝不能套用 github.com 的
+// 探测方式和兜底表，否则会把能用的子域判死。
+func isGitHubMain(qname string) bool {
+	q := strings.ToLower(strings.TrimSuffix(qname, "."))
+	return q == "github.com" || q == "www.github.com"
+}
+
+func isGitHubHost(qname string) bool {
+	q := strings.ToLower(strings.TrimSuffix(qname, "."))
+	return q == "github.com" || strings.HasSuffix(q, ".github.com")
+}
+
+// probeA 按域名选探测方式：github.com 用 HTTPS HEAD，其余用 TCP 443。
+func probeA(ip, qname string) bool {
+	if isGitHubMain(qname) {
+		return probeHTTPS(ip, "github.com", 4*time.Second)
+	}
+	return probeTCP(ip, 1500*time.Millisecond)
+}
+
+// fallbackIP 返回一个当前真正可用的 GitHub 前端 IP（60 秒缓存）。
+func fallbackIP(qname string) net.IP {
+	if !isGitHubMain(qname) {
+		return nil
+	}
+	now := time.Now()
+	fbMu.Lock()
+	if now.Before(fbExp) && fbIP != "" {
+		ip := net.ParseIP(fbIP).To4()
+		fbMu.Unlock()
+		return ip
+	}
+	fbMu.Unlock()
+
+	type res struct {
+		ip string
+		ok bool
+	}
+	ch := make(chan res, len(githubFallbackIPs))
+	for _, ip := range githubFallbackIPs {
+		go func(ip string) {
+			ch <- res{ip, probeHTTPS(ip, "github.com", 4*time.Second)}
+		}(ip)
+	}
+	best := ""
+	for range githubFallbackIPs {
+		r := <-ch
+		if r.ok && best == "" {
+			best = r.ip
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	fbMu.Lock()
+	fbIP = best
+	fbExp = now.Add(60 * time.Second)
+	fbMu.Unlock()
+	return net.ParseIP(best).To4()
+}
+
 // sortAnswers 对齐安卓 smartdns 的应答策略：
 //   - response-mode fastest-ip + speed-check-mode ping,tcp:443
-//     => 多条 A 记录按 tcp:443 可达性排序，连得上的排前面
+//     => A 记录按 tcp:443 可达性排序，连得上的排前面
 //   - rr-ttl-reply-max 300
 //     => 下发给客户端的 TTL 不超过 300 秒（缓存内部仍按真实 TTL）
 //
 // 只动 RDATA 的 4 个字节，报文其余结构（名字压缩指针等）原样保留。
-func sortAnswers(resp []byte) []byte {
+func sortAnswers(resp []byte, qname string) []byte {
 	if len(resp) < 12 {
 		return resp
 	}
@@ -661,10 +886,6 @@ func sortAnswers(resp []byte) []byte {
 			return resp
 		}
 		off = n + 4
-	}
-	type aRR struct {
-		ttlOff int
-		rdata  int
 	}
 	var list []aRR
 	for i := 0; i < an; i++ {
@@ -688,9 +909,15 @@ func sortAnswers(resp []byte) []byte {
 			binary.BigEndian.PutUint32(resp[r.ttlOff:r.ttlOff+4], 300)
 		}
 	}
-	if len(list) < 2 {
+	if len(list) == 0 {
 		return resp
 	}
+
+	// github.com / www.github.com：把单条 A 扩成多条候选，让客户端自己挑活的
+	if isGitHubMain(qname) {
+		return expandGithub(resp, off, list, rankGithubIPs())
+	}
+
 	raw := make([][4]byte, len(list))
 	for i, r := range list {
 		copy(raw[i][:], resp[r.rdata:r.rdata+4])
@@ -701,15 +928,37 @@ func sortAnswers(resp []byte) []byte {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			ip := net.IP(raw[i][:]).String()
-			c, err := net.DialTimeout("tcp", net.JoinHostPort(ip, "443"), 1500*time.Millisecond)
-			if err == nil {
-				okIP[i] = true
-				_ = c.Close()
-			}
+			okIP[i] = probeA(net.IP(raw[i][:]).String(), qname)
 		}(i)
 	}
 	wg.Wait()
+
+	// 单条 A 记录：原来这里直接 return（len(list) < 2），等于把上游给的
+	// 唯一一条无条件下发。本出口正好会丢弃 github.com 的那一条，所以单条
+	// 也必须探测，失败就换兜底。
+	if len(list) == 1 {
+		if !okIP[0] {
+			if ip := fallbackIP(qname); ip != nil {
+				copy(resp[list[0].rdata:list[0].rdata+4], ip)
+			}
+		}
+		return resp
+	}
+
+	// 多条全不可达：把第一条换成兜底，至少留一条能连的
+	any := false
+	for _, v := range okIP {
+		if v {
+			any = true
+			break
+		}
+	}
+	if !any {
+		if ip := fallbackIP(qname); ip != nil {
+			copy(raw[0][:], ip)
+			okIP[0] = true
+		}
+	}
 	order := make([]int, 0, len(list))
 	for i := range list {
 		if okIP[i] {
@@ -842,7 +1091,6 @@ var (
 type errStr string
 
 func (e errStr) Error() string { return string(e) }
-
 
 // truncateA 按 max-reply-ip-num 语义，只保留前 max 条 A 记录。
 // 前提：所有 RR 的名字都用指向 question 的 0x0C 压缩指针；

@@ -271,7 +271,7 @@ func main() {
 }
 
 // Version 是面板「关于」里显示的版本号。
-const Version = "v2026-12-02"
+const Version = "v2026-12-03"
 
 // App 持有 HTTP 层需要的依赖。
 type App struct {
