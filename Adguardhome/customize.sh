@@ -270,14 +270,15 @@ unzip -oq "$ZIPFILE" "scripts/*" -d "$AGH_DIR"
 # 脚本同时落到模块目录（KernelSU 卸载/管理页都按模块目录找）
 # webui 必须每次都从 zip 解出来：$MODPATH 下的旧副本会覆盖 $AGH_DIR 里的新文件
 # 历史 bug：这里只解了 sd-restart.sh / iptables.sh 两个文件，模块目录里没有
-# vpn_dns_sync.sh / ModuleMOD.sh / ProxyConfig.sh / sni_filter.awk / config.prop
-# —— 模块目录也就不是自包含的。现在整包 scripts/* 都解。
+# certs_install.sh / vpn_dns_sync.sh / ModuleMOD.sh / ProxyConfig.sh / sni_filter.awk /
+# config.prop —— cgi-bin/certs 的 `$MODDIR/scripts/certs_install.sh` 那条路径恒假，
+# 只能靠 $AGH_DIR 兜底；模块目录也就不是自包含的。现在整包 scripts/* 都解。
 unzip -oq "$ZIPFILE" "scripts/*" -d "$MODPATH" 2>/dev/null
 chmod 755 "$MODPATH"/scripts/*.sh 2>/dev/null
 chmod 644 "$MODPATH"/scripts/config.prop "$MODPATH"/scripts/sni_filter.awk 2>/dev/null
 chmod 755 "$MODPATH"/scripts/webui/cgi-bin/* 2>/dev/null
 unzip -oq "$ZIPFILE" "bin/*" -d "$AGH_DIR"
-chmod 755 "$MODPATH"/bin/AdGuardHome "$MODPATH"/bin/dnsenc 2>/dev/null
+chmod 755 "$MODPATH"/bin/AdGuardHome "$MODPATH"/bin/aghmitm "$MODPATH"/bin/dnsenc 2>/dev/null
 mkdir -p "$BIN_DIR/data" "$MODPATH/rules" "$MODPATH/rules/subscriptions"
 # 数据目录里的规则目录改为指向模块根目录的软链接，让"我添加的规则"和
 # "网络订阅下载的规则"都真实落在模块根目录里（AGH 只是通过这些路径读写它们）。
@@ -339,7 +340,10 @@ fi
 chmod 755 "$SCRIPT_DIR/webui/cgi-bin"/* 2>/dev/null
 chmod 644 "$SCRIPT_DIR/webui"/*.html 2>/dev/null
 # 校验关键 CGI 是否齐全，缺一个就明确记日志（装机时能在 magisk 安装日志里看到）
-for _c in privacy privacy-page certs scripts mitm apps upstream; do
+# 白名单固定三个：privacy（隐私开关 --apply 执行体）、apps（应用列表）、upstream（上游管理）。
+# privacy-page / certs / scripts / mitm 四套页面已整体下线，源码里不存在，不再校验，
+# 否则每次刷机都刷四行假的 WARN，看起来像包残缺。
+for _c in apps privacy upstream; do
     if [ ! -f "$SCRIPT_DIR/webui/cgi-bin/$_c" ]; then
         ui_print "- WARN: CGI missing after install: $_c"
     fi
@@ -351,8 +355,8 @@ chmod 644 "$SCRIPT_DIR/webui/upstream-manage.html" 2>/dev/null
 unzip -oq "$ZIPFILE" 'tests/*' -d "$AGH_DIR" >/dev/null 2>&1
 chmod 755 "$AGH_DIR/tests"/*.sh 2>/dev/null
 
-# 上游管理页也放一份到 smartdns 静态站根：手机直接访问 6080/upstream-manage.html 也能打开
-# 同一份管理页也放进 SmartDNS 真实部署目录，手机上直接访问 6080/upstream-manage.html 也能开
+# 上游管理页也放一份到 smartdns 静态站根：手机直接访问 9091/upstream-manage.html 也能打开
+# 同一份管理页也放进 SmartDNS 真实部署目录，手机上直接访问 9091/upstream-manage.html 也能开
 SD_WWW="$AGH_DIR/smartdns/usr/share/smartdns/wwwroot"
 if [ -f "$SCRIPT_DIR/webui/upstream-manage.html" ] && [ -d "$SD_WWW" ]; then
     cp -f "$SCRIPT_DIR/webui/upstream-manage.html" "$SD_WWW/upstream-manage.html" 2>/dev/null
@@ -374,8 +378,26 @@ fi
 chmod 644 "$MODPATH/hosts/hosts" 2>/dev/null
 
 # ---- 证书目录 ----
-# 2026-11-28：模块不再安装任何自签 CA。certs/ 解压、cacerts overlay 生成、
-# 安装期 certs_install.sh 调用全部移除，系统信任库保持原厂状态。
+# $MODDIR/certs 同时被三处使用：certs 管理页（cgi-bin/certs）、开机 service.sh 里的
+# certs_install.sh、以及 system/etc/security/cacerts 的 overlay 源头。
+# 旧版 customize.sh 从没把 certs/ 解到 $MODPATH，安装末尾那次 certs_install 调用因为
+# 找不到脚本被静默跳过，重刷后模块目录里没有 certs/ → 系统 CA overlay 丢失、证书页空。
+# 这里补上，并且用「旧目录优先」覆盖：设备上已生成的 CA 一旦被包内模板顶掉，
+# 之前装过这张 CA 的 App/系统信任库就全部失效。
+i18n_print "- Extracting built-in CA / cert store" "- 正在解压内置证书"
+mkdir -p "$MODPATH/certs"
+if [ -d "$ADGPATH/certs" ] && [ ! "$ADGPATH" = "$MODPATH" ]; then
+    cp -rf "$ADGPATH/certs/." "$MODPATH/certs/" 2>/dev/null
+fi
+unzip -oq "$ZIPFILE" "certs/*" -d "$MODPATH" >/dev/null 2>&1
+if [ -d "$ADGPATH/certs" ] && [ ! "$ADGPATH" = "$MODPATH" ]; then
+    cp -rf "$ADGPATH/certs/." "$MODPATH/certs/" 2>/dev/null
+fi
+chmod 644 "$MODPATH"/certs/*.crt 2>/dev/null
+chmod 600 "$MODPATH"/certs/*.key 2>/dev/null
+# 安装阶段的 CA 注入已下线：service.sh 侧不再调用 certs_install.sh，系统证书库保持原样。
+# certs/system/etc/security/cacerts 只作为模块 overlay 模板存在，由 KSU/Magisk 挂载接管，
+# 不需要安装期执行任何脚本，因此这里也不再有 certs_install.sh 的查找与告警。
 
 # 升级前备份用户的 SmartDNS 配置（含自加的上游服务器），解压后恢复
 SD_ETC="$AGH_DIR/smartdns/etc/smartdns"
@@ -427,13 +449,17 @@ if [ -d "$SD_BAK" ]; then
         cp -f "$SD_BAK/smartdns.conf" "$SD_ETC/smartdns.conf" 2>/dev/null
         chmod 644 "$SD_ETC/smartdns.conf" 2>/dev/null
     fi
-    # 加密上游：用户改过的优先，绝不覆盖
-    if [ -s "$SD_BAK/encrypted.conf" ]; then
+    # 加密上游：用户改过的优先，绝不覆盖。
+    # 判 -f 不是 -s：用户把条目全删光（只剩注释/0 字节）就是「明确关掉
+    # 全部加密上游」，-s 会把这种合法状态当"备份为空"跳过恢复，然后被
+    # 包内模板覆盖回去 —— 表现就是「关了重启又变回来」。
+    if [ -f "$SD_BAK/encrypted.conf" ]; then
         cp -f "$SD_BAK/encrypted.conf" "$SD_ETC/encrypted.conf" 2>/dev/null
         chmod 644 "$SD_ETC/encrypted.conf" 2>/dev/null
     fi
-    # 按域名分流规则：用户改过的优先；用户没动过则用包内新模板（含新增默认规则）
-    if [ -s "$SD_BAK/domain-rules.conf" ] && grep -q '^[[:space:]]*domain-rules[[:space:]]' "$SD_BAK/domain-rules.conf" 2>/dev/null; then
+    # 按域名分流规则：用户改过的优先；用户没动过则用包内新模板（含新增默认规则）。
+    # 同上，判 -f：用户把规则全注释掉也是有效配置，不能被模板还原。
+    if [ -f "$SD_BAK/domain-rules.conf" ]; then
         cp -f "$SD_BAK/domain-rules.conf" "$SD_ETC/domain-rules.conf" 2>/dev/null
         chmod 644 "$SD_ETC/domain-rules.conf" 2>/dev/null
     fi
