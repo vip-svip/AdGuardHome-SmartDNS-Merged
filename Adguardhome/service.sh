@@ -60,7 +60,7 @@ if ! command -v pgrep >/dev/null 2>&1; then
                 done ;;
             -f) for _d in /proc/[0-9]*; do
                     [ -r "$_d/cmdline" ] || continue
-                    tr '\0' ' ' < "$_d/cmdline" 2>/dev/null | grep -q -- "$1" && echo "${_d#/proc/}"
+                    cat "$_d/cmdline" 2>/dev/null | xargs -0 echo 2>/dev/null | grep -q -- "$1" && echo "${_d#/proc/}"
                 done ;;
             *)  for _d in /proc/[0-9]*; do
                     [ "$(cat "$_d/comm" 2>/dev/null)" = "$1" ] && echo "${_d#/proc/}"
@@ -205,7 +205,7 @@ if ! mkdir "$SVC_LOCK_DIR" 2>/dev/null; then
     done
 
     if [ -n "$_old" ] && [ "$_old" != "$$" ] && [ -d "/proc/$_old" ] \
-       && tr '\0' ' ' < "/proc/$_old/cmdline" 2>/dev/null | grep -q 'service.sh'; then
+       && cat "/proc/$_old/cmdline" 2>/dev/null | xargs -0 echo 2>/dev/null | grep -q 'service.sh'; then
         # 旧版遗留：`pgrep || script &` 会留下 cmdline 仍是 service.sh 的后台子 shell，
         # 它持有常驻子脚本、永远不退出。这种进程没有 service.sh 的直接子进程，
         # 不能当成「正在运行的实例」，否则本次启动会被误拦。
