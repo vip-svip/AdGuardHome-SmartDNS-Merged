@@ -134,7 +134,11 @@ if (Test-Path -LiteralPath $sdExe) {
             'conf-file ./servers.conf'
             ''
             '# 应答策略'
-            'response-mode fastest-ip'
+            '# 2026-12-04 实测：fastest-ip + tcp:443 会对每个候选 IP 做 TCP 握手测速，'
+            '# 海外污染 IP 全部超时，单个域名要 1.5-1.9s，整批 p99=1851ms，'
+            '# 浏览器 1-2s 超时就报「无法访问此网站」，重试命中缓存又「自己好了」。'
+            '# 改 fastest-response（直接采用最先答复的上游）后同批域名 p99 降到 323ms 以下。'
+            'response-mode fastest-response'
             'speed-check-mode tcp:443'
             'max-reply-ip-num 8'
             ''
@@ -161,22 +165,22 @@ if (Test-Path -LiteralPath $sdExe) {
         ) | Set-Content -LiteralPath $conf -Encoding UTF8
     }
 
-    # 上游：加密优先，明文兜底。
-    # 明文 53 是本机唯一能被投毒/劫持到的地方，所以排到最后；
-    # DoH 主机在程序内已钉死地址（dohPinned），不依赖明文解析自己。
-    #
-    # 2026-12 实测：本机出口对 IPv4 的 TCP 做定向丢弃——110.242.68.66（百度）
-    # 的 80/443/22 全部 SYN 无响应，14.215.177.39（QQ）同样，只有 223.5.5.5
-    # 这类白名单能通；IPv6 完整放行。所以 dohPinned 钉的是 2400:3200::1 等
-    # IPv6 地址，这里的顺序也把阿里放在最前（实测 156~190ms 稳定 200）。
+    # 上游：全部走国内 UDP 明文。
+    # 2026-12-04 本机实测：
+    #   223.5.5.5 / 223.6.6.6 / 119.29.29.29  UDP 53 → 23-29ms，成功率 4/4
+    #   https://dns.alidns.com/dns-query      → 84-90ms（每次多一次 TLS 握手）
+    #   https://doh.pub/dns-query             → 三次里一次 6.0s 超时，已剔除
+    # smartdns 对 NXDOMAIN 要等所有上游答复，上游越多尾部越慢；
+    # 3 个国内 UDP 是尾部延迟最低的组合。
+    # （旧注释称"IPv4 TCP 在出口被定向丢弃"，已与当前实测不符，作废。）
     $srv = Join-Path $sdDst 'servers.conf'
     if (-not (Test-Path -LiteralPath $srv)) {
         @(
-            '# 上游服务器，一行一个：server <ip:port> / server <ip> / server https://host/dns-query / server tls://host'
-            '# 加密上游优先；明文只在加密全部失败时兜底'
-            'server https://dns.alidns.com/dns-query'
-            'server https://doh.pub/dns-query'
+            '# 上游服务器，一行一个：server <ip:port> / server <ip>'
+            '# 实测最优：3 个国内 UDP，尾部延迟最低'
             'server 223.5.5.5'
+            'server 223.6.6.6'
+            'server 119.29.29.29'
         ) | Set-Content -LiteralPath $srv -Encoding UTF8
     }
 
