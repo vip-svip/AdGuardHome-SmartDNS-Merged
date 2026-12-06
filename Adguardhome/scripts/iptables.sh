@@ -364,6 +364,17 @@ vpn_uids() {
     done | sort -u | tr '\n' ' '
 }
 
+# SNI/QUIC 层豁免 App（config.prop: sni_exempt_apps，空格分隔包名）
+# 这些 App 的 QUIC 与 TLS 完全直通：既不被 drop_quic 丢掉，也不进 NFQUEUE。
+# 用于避免抖音这类重度 QUIC 应用在「禁 QUIC 强制回落 TCP」后表现为断网。
+sni_exempt_uids() {
+    for _p in $sni_exempt_apps; do
+        _u=$(pkg_uid "$_p")
+        case "$_u" in ''|*[!0-9]*) continue ;; esac
+        printf '%s\n' "$_u"
+    done | sort -u | tr '\n' ' '
+}
+
 # 同一条状态日志只写一次，避免 5 秒一条刷屏
 VPN_LOG_STATE=""
 log_vpn() {
@@ -805,6 +816,10 @@ sni_chain_up() {
         # 豁免 VPN/代理应用（BoxProxy 共存）
         for _vu in $(vpn_uids); do
             "$_ipt" $IPT_W -t filter -A "$_tmp" -m owner --uid-owner "$_vu" -j RETURN 2>/dev/null
+        done
+        # 豁免 sni_exempt_apps 里的 App（抖音等）—— QUIC 与 TLS 全直通
+        for _eu in $(sni_exempt_uids); do
+            "$_ipt" $IPT_W -t filter -A "$_tmp" -m owner --uid-owner "$_eu" -j RETURN 2>/dev/null
         done
         "$_ipt" $IPT_W -t filter -A "$_tmp" -p tcp --tcp-flags ALL ACK -j RETURN 2>/dev/null
         # QUIC 拦截：UDP 443 与所有 SNI 端口上的 UDP 全丢，强制回落 TCP（SNI 层才解析得到）
