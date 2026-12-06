@@ -444,6 +444,135 @@ net_up() {
     ip -4 addr show 2>/dev/null | grep -q 'scope global' && return 0
     return 1
 }
+# ---------------------------------------------------------------
+# auto_tune — 开机自适应调优（幂等，可关）
+# 由 start_smartdns 在拉起 smartdns 之前调用，config.prop 里 auto_tune=0 关闭。
+#
+# 为什么调 SmartDNS 而不是 AGH：rr-ttl-* / max-reply-ip-num / speed-check-mode /
+# 节点锁定都是 SmartDNS 的参数；AGH 只做缓存和过滤、把查询转给 127.0.0.1:6053。
+# 这一层落在模块启动链里，改 SmartDNS 配置，同时把 AGH 缓存一并收紧。
+#
+# 四件事：
+#   1. IPv6 按「实际 HTTP 出站」判定，不用 ping 丢包率
+#      （Redmi 13 实测 v6 ping 20/20、28ms、mdev 1.45，但 curl -6 到公网 conn=0、
+#       code=000 —— 有地址、ICMP 能到网关，实际出站被断。AAAA 解析出的 v6 地址
+#       客户端连不上，就是「网页打不开」的来源。）
+#   2. TTL 与返回条数：rr-ttl 120/900/60、max-reply-ip-num 3
+#      （600/86400 让坏节点粘 10 分钟到 4 小时；8 条测速把 smartdns 推到 7.4% CPU，
+#       一加 SM8650 收到 3 条后降到 0.4%）
+#   3. 网易 42/45 各 ping 8 包，锁丢包最低、RTT 最低那个，写 AUTO-TUNE 标记块
+#   4. AGH 缓存收紧：cache_ttl_max 300、cache_optimistic_max_age 10m
+#
+# 注意：这版 AGH 启动时会重写 yaml（rename ... operation not permitted），
+# yaml 不能加 chattr +i，加了就 fatal error、DNS 全断。这里只 chattr -i 不加回。
+# ---------------------------------------------------------------
+auto_tune() {
+    [ -f "$SD_CONF" ] || return 0
+    _dr="$SD_DIR/etc/smartdns/domain-rules.conf"
+    _yaml="$BIN_DIR/AdGuardHome.yaml"
+
+    # ---- 1) IPv6 实际出站判定 ----
+    _v6ad=$(ip -6 addr show 2>/dev/null | grep -c 'scope global')
+    _aaaa=""
+    if [ "$_v6ad" -gt 0 ]; then
+        _v6ok=0
+        if [ "${HAVE_CURL:-1}" = "1" ]; then
+            curl -6 -o /dev/null -s --max-time 6 https://www.baidu.com 2>/dev/null && _v6ok=1
+            [ "$_v6ok" = "0" ] && curl -6 -o /dev/null -s --max-time 6 https://www.qq.com 2>/dev/null && _v6ok=1
+        fi
+        if [ "$_v6ok" = "1" ]; then _aaaa=no; else _aaaa=yes; fi
+        if [ "$_v6ok" = "1" ]; then
+            log "[TUNE] IPv6: 全局地址 $_v6ad 个, HTTP 出站可用 → force-AAAA-SOA no"
+        else
+            log "[TUNE] IPv6: 全局地址 $_v6ad 个, HTTP 出站失败 → force-AAAA-SOA yes（关 AAAA 走 v4）"
+        fi
+    fi
+    if [ -n "$_aaaa" ]; then
+        if grep -qE '^[[:space:]]*force-AAAA-SOA' "$SD_CONF"; then
+            sed -i "s/^[[:space:]]*force-AAAA-SOA[[:space:]].*/force-AAAA-SOA $_aaaa/" "$SD_CONF"
+        else
+            echo "force-AAAA-SOA $_aaaa" >> "$SD_CONF"
+        fi
+    fi
+
+    # ---- 2) TTL 与返回条数 ----
+    _setkv() {
+        _k="$1"; _v="$2"
+        if grep -qE "^[[:space:]]*$_k[[:space:]]" "$SD_CONF"; then
+            sed -i "s/^[[:space:]]*$_k[[:space:]].*/$_k $_v/" "$SD_CONF"
+        else
+            echo "$_k $_v" >> "$SD_CONF"
+        fi
+    }
+    _setkv rr-ttl-min 120
+    _setkv rr-ttl-max 900
+    _setkv rr-ttl-reply-max 60
+    _setkv max-reply-ip-num 3
+    log "[TUNE] TTL: rr-ttl 120/900/60, max-reply-ip-num 3"
+
+    # ---- 3) 网易节点测速 ----
+    [ -f "$_dr" ] || : > "$_dr"
+    awk '
+      /^#PHONE-FIX/ { p=1; next }
+      p==1 && /^domain-rules \/game\.163\.com\// { p=0; next }
+      { p=0; print }
+    ' "$_dr" > "$_dr.tmp" 2>/dev/null
+    [ -s "$_dr.tmp" ] && cat "$_dr.tmp" > "$_dr"
+    rm -f "$_dr.tmp"
+
+    _best=""; _bl=101; _br=99999999; _l42=""; _l45=""
+    for _ip in 42.186.160.148 45.253.118.141; do
+        _r=$(ping -c 8 -W 1 -q "$_ip" 2>/dev/null)
+        _l=$(echo "$_r" | sed -n 's/.*, \([0-9]*\)% packet loss.*/\1/p')
+        _t=$(echo "$_r" | sed -n 's/.*= [0-9.]*\/\([0-9.]*\)\/.*/\1/p')
+        [ -z "$_l" ] && _l=100
+        [ -z "$_t" ] && _t=99999
+        case "$_ip" in 42.*) _l42=$_l ;; 45.*) _l45=$_l ;; esac
+        _ti=$(echo "$_t" | awk -F. '{printf "%d", $1*1000+$2}')
+        [ -z "$_ti" ] && _ti=99999000
+        if [ "$_l" -lt "$_bl" ] || { [ "$_l" -eq "$_bl" ] && [ "$_ti" -lt "$_br" ]; }; then
+            _bl=$_l; _br=$_ti; _best=$_ip
+        fi
+    done
+
+    _diff=0
+    if [ -n "$_l42" ] && [ -n "$_l45" ]; then
+        _diff=$((_l42 - _l45))
+        [ "$_diff" -lt 0 ] && _diff=$((-_diff))
+    fi
+    if [ "$_diff" -ge 20 ]; then
+        _setkv speed-check-mode ping
+        log "[TUNE] 测速模式: 两节点丢包差 ${_diff}% → speed-check-mode ping"
+    else
+        _setkv speed-check-mode tcp:443,ping
+        log "[TUNE] 测速模式: 两节点丢包差 ${_diff}% → speed-check-mode tcp:443,ping"
+    fi
+
+    if [ -n "$_best" ] && [ "$_bl" -lt 100 ]; then
+        awk '/^# >>> AUTO-TUNE BEGIN/{s=1; next} /^# <<< AUTO-TUNE END/{s=0; next} !s' "$_dr" > "$_dr.tmp" 2>/dev/null
+        [ -s "$_dr.tmp" ] && cat "$_dr.tmp" > "$_dr"
+        rm -f "$_dr.tmp"
+        {
+            echo "# >>> AUTO-TUNE BEGIN (service.sh auto_tune 自动生成，勿手改)"
+            echo "domain-rules /game.163.com/ -address $_best"
+            echo "# <<< AUTO-TUNE END"
+        } >> "$_dr"
+        log "[TUNE] 网易锁定: game.163.com → $_best (丢包 ${_bl}%)"
+    else
+        log "[TUNE] 网易测速: 两个节点都不通，跳过锁定"
+    fi
+
+    # ---- 4) AGH 缓存 ----
+    if [ -f "$_yaml" ]; then
+        chattr -i "$_yaml" 2>/dev/null
+        sed -i 's/^  cache_ttl_max: .*/  cache_ttl_max: 300/' "$_yaml"
+        sed -i 's/^  cache_optimistic_max_age: .*/  cache_optimistic_max_age: 10m/' "$_yaml"
+        log "[TUNE] AGH 缓存: cache_ttl_max 300, optimistic_max_age 10m"
+    fi
+    log "[TUNE] 自适应调优完成"
+    return 0
+}
+
 start_smartdns() {
     [ -x "$SMARTDNS_BIN" ] || return 1
     smartdns_running && sd_listening && return 0
@@ -459,6 +588,10 @@ start_smartdns() {
         wait_port_free 6053
     fi
     sd_datadir_guard
+    # 自适应调优（内联 auto_tune()），config.prop 里 auto_tune=0 可关闭
+    _at=$(sed -n 's/^auto_tune=//p' "$SCRIPT_DIR/config.prop" 2>/dev/null | head -1)
+    [ -z "$_at" ] && _at=1
+    [ "$_at" != "0" ] && auto_tune
     sd_mounts
     rm -f "$SD_DIR"/run/*.pid "$SD_DIR"/var/run/*.pid 2>/dev/null
     sd_chroot_ok || return 1

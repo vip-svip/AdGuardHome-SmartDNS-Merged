@@ -48,3 +48,11 @@ sd_pass=root
 # 只允许本机与 wlan0 所在局域网网段访问，其他来源 iptables DROP；
 # 0 = 关闭防护（恢复局域网裸奔，不建议）。改动由守护循环 5 秒内自动生效。
 panel_lan_only=1
+
+# ---------------------------------------------------------------
+# 开机自适应调优（service.sh 的 auto_tune()），默认开
+#   1  = 按当前网络质量自动决定 force-AAAA-SOA / rr-ttl / 网易节点锁定 /
+#        speed-check-mode，并把 AGH 缓存收到 300s / 10m。幂等，每次启动重算。
+#   0  = 关闭，完全沿用 smartdns.conf、domain-rules.conf、AdGuardHome.yaml 现值。
+# 判定细节见 service.sh 里 auto_tune() 的注释。
+auto_tune=1
