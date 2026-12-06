@@ -1,6 +1,6 @@
 {
   "version": "20261209",
   "versionCode": 2026120901,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261209/AdGuardHome-SmartDNS-Merged-20261209.zip",
+  "zipUrl": "https://gh-proxy.com/https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261209/AdGuardHome-SmartDNS-Merged-20261209.zip",
   "changelog": "[20261209] 开机自适应调优 auto_tune（service.sh 内联，config.prop auto_tune=1 默认开）：IPv6 判据换成实际 HTTP 出站（ping 通但 curl -6 断的情况不再误判）；rr-ttl 收 120/900/60、max-reply-ip-num 8→3；网易 42/45 自动锁最优节点；测速模式按丢包差自适应；AGH 缓存 300s/10m。redmi 13 实测三站全 200、DNS 7-9ms。"
 }
