@@ -56,3 +56,5 @@ panel_lan_only=1
 #   0  = 关闭，完全沿用 smartdns.conf、domain-rules.conf、AdGuardHome.yaml 现值。
 # 判定细节见 service.sh 里 auto_tune() 的注释。
 auto_tune=1
+# SNI/QUIC 豁免 App（空格分隔包名）。这些 App 的 QUIC 直通，不被禁 QUIC 规则丢弃。
+sni_exempt_apps="com.ss.android.ugc.aweme com.ss.android.ugc.aweme.lite com.ss.android.ugc.livelite"
