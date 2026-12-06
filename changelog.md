@@ -1,3 +1,12 @@
+## 20261209
+- **开机自适应调优 `auto_tune()`（service.sh 内联，`config.prop` 的 `auto_tune=1` 默认开，改 0 关闭）**
+  - **IPv6 判据换成「实际 HTTP 出站」**：以前按 ping 丢包率判。Redmi 13（`6c8dc14781cf` / sky2）实测 `ping6 2400:3200::1` 20/20、28ms、mdev 1.45 —— 看着完美，但 `curl -6 https://www.baidu.com` 直接 conn=0、code=000。v6 有地址、ICMP 能到运营商网关，实际出站被断；AAAA 解析出来的 v6 地址客户端连不上，正是「网页打不开」的来源。现在只有出站真能通才写 `force-AAAA-SOA no`，否则写 `yes`
+  - **TTL 与返回条数统一**：`rr-ttl-min 120`、`rr-ttl-max 900`、`rr-ttl-reply-max 60`、`max-reply-ip-num 3`。原来 600/86400/300 + 8 条，坏节点会粘 10 分钟到 4 小时；一加 12（`18e1870` / SM8650）上 8 条测速把 smartdns 推到 7.4% CPU，收到 3 条后降到 0.4%
+  - **网易节点 42/45 自动锁定**：各 ping 8 包，锁丢包最低、RTT 最低那个，写进 `domain-rules.conf` 的 `# >>> AUTO-TUNE BEGIN/END` 标记块，先删后写幂等，同时清掉历史手写的 `#PHONE-FIX` 行
+  - **测速模式自适应**：两节点丢包差 ≥20% 用 `speed-check-mode ping`（纯 ICMP 才能区分丢包，TCP 建连时间抓不到），否则 `tcp:443,ping` 双测更准
+  - **AGH 缓存收紧**：`cache_ttl_max 300`、`cache_optimistic_max_age 10m`
+  - **坑**：这版 AGH 启动时会重写 yaml（`rename` 临时文件），加 `chattr +i` 会 `operation not permitted` → fatal error → DNS 全断。`auto_tune()` 只 `chattr -i`，不加回
+  - 真机实测（`6c8dc14781cf` / KernelSU）：装后 `game.163.com` → 42.186.160.148 恒定不再摇摆，`game.163.com` / `live.douyin.com` / `www.douyin.com` 三站全 200，DNS 7–9ms，`live.douyin.com` 总耗时 0.54s、`www.douyin.com` 0.15s
 ## 20261208
 - **「防止局域网探测泄露」(smb) 一处一处挖出来的 8 个真缺陷，全修**
   - **137 被 dns 组重复挡**：`dns=1` 的规则里混进了 `137`，和 smb 组重叠。把 smb 关掉，137 依旧被 dns 挡着 —— 现象就是"开关关了完全没变化"，被当成开关坏了。137 已从 dns 组移除，dns 只管 `5353,1900`

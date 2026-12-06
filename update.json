@@ -1,6 +1,6 @@
 {
-  "version": "20261203",
-  "versionCode": 2026120301,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261203/AdGuardHome-SmartDNS-Merged-20261203.zip",
-  "changelog": "[20261203] Windows smartdns：github.com / www.github.com 的单条 A 应答改为扩展成 4 条候选并按实时 TCP 可达性重排，修 Edge 报 ERR_CONNECTION_TIMED_OUT；上游 DoH 返回的死 IP 不再被原样下发。其余域名仍走原有 tcp:443 排序，行为不变。版本号 v2026-12-03。"
+  "version": "20261209",
+  "versionCode": 2026120901,
+  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261209/AdGuardHome-SmartDNS-Merged-20261209.zip",
+  "changelog": "[20261209] 开机自适应调优 auto_tune（service.sh 内联，config.prop auto_tune=1 默认开）：IPv6 判据换成实际 HTTP 出站（ping 通但 curl -6 断的情况不再误判）；rr-ttl 收 120/900/60、max-reply-ip-num 8→3；网易 42/45 自动锁最优节点；测速模式按丢包差自适应；AGH 缓存 300s/10m。redmi 13 实测三站全 200、DNS 7-9ms。"
 }
