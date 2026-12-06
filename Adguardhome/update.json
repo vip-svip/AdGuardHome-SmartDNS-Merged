@@ -1,6 +1,6 @@
 {
-  "version": "20261202",
-  "versionCode": 2026120201,
-  "zipUrl": "https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261202/AdGuardHome-SmartDNS-Merged-20261202.zip",
-  "changelog": "[20261202] AGH 侧栏「SmartDNS」入口：安卓版 6080→9091，修点开空白；SmartDNS 侧栏「AdGuard Home」：service.sh 新增 sync_sd_sidebar_link() 按 yaml http.address 自动对齐端口；privacy CGI 的 AGH_API 改为运行时读 yaml（不再写死 40251），修两个隐私开关看似开启实际不落规则；版本号 20261202 / versionCode 2026120201。"
+  "version": "20261209",
+  "versionCode": 2026120901,
+  "zipUrl": "https://gh-proxy.com/https://github.com/vip-svip/AdGuardHome-SmartDNS-Merged/releases/download/20261209/AdGuardHome-SmartDNS-Merged-20261209.zip",
+  "changelog": "[20261209] 开机自适应调优 auto_tune（service.sh 内联，config.prop auto_tune=1 默认开）：IPv6 判据换成实际 HTTP 出站（ping 通但 curl -6 断的情况不再误判）；rr-ttl 收 120/900/60、max-reply-ip-num 8→3；网易 42/45 自动锁最优节点；测速模式按丢包差自适应；AGH 缓存 300s/10m。redmi 13 实测三站全 200、DNS 7-9ms。"
 }
