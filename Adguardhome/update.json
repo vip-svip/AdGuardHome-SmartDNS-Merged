@@ -1,6 +1,6 @@
 {
-  "version": "20261209",
-  "versionCode": 2026120901,
-  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261209.zip",
-  "changelog": "[20261209] 开机自适应调优 auto_tune（service.sh 内联，config.prop auto_tune=1 默认开）：IPv6 判据换成实际 HTTP 出站（ping 通但 curl -6 断的情况不再误判）；rr-ttl 收 120/900/60、max-reply-ip-num 8→3；网易 42/45 自动锁最优节点；测速模式按丢包差自适应；AGH 缓存 300s/10m。redmi 13 实测三站全 200、DNS 7-9ms。"
+  "version": "20261210",
+  "versionCode": 2026121001,
+  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261210.zip",
+  "changelog": "[20261210] 修抖音断网：drop_quic=true 时 AGH_SNI 链把 UDP 443 全量 DROP，抖音这类重度 QUIC 应用 QUIC 反复重试失败表现为断网（curl 走 TCP 所以测不出来）。新增 sni_exempt_uids()，按 config.prop 的 sni_exempt_apps 解析包名到 UID，建链时插到 VPN 豁免之后、QUIC DROP 之前 RETURN，让这些 App 的 QUIC 与 TLS 全直通。默认豁免 com.ss.android.ugc.aweme / .aweme.lite / .livelite。"
 }
