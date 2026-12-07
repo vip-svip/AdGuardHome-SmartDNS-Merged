@@ -1,6 +1,6 @@
 {
-  "version": "20261211",
-  "versionCode": 2026121101,
-  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261211.zip",
-  "changelog": "[20261211] 修瞬时加载弱：默认上游组的 dnsjson(127.0.0.1:6055) 因 doh.pub:443 长期不通已成死上游，fastest-ip/等全应答模式下每次冷解析都被拖到 2.5-3 秒。本版默认组只保留 223.5.5.5 / 119.29.29.29 / 223.6.6.6 三路国内明文；新增 server-timeout 1000 兜底；缓存参数改为 serve-expired-ttl 259200(3天) + prefetch 60s + rr-ttl-reply-max 600(客户端缓存10分钟)。实测冷解析从 2.5s 降到 5-47ms，热缓存 3-20ms。同时把 smartdns UI 端口统一为 6080，与 service.sh 挂起自检一致（此前设备是 9091，自检一直连不上）。"
+  "version": "20261212",
+  "versionCode": 2026121201,
+  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261212.zip",
+  "changelog": "[20261212] 修 SNI/QUIC 豁免名单改了不生效。sni_sync 拿「期望状态串」和 .sni_state 做字符串比对来决定要不要重建链，可这个串里只有 queue/ports/drop_quic，不含豁免 UID —— 改 config.prop 的 sni_exempt_apps 之后状态串一字不变，判定成「无需变更」，旧链里那批 UID 一直躺着、新加的 App 永远进不去。真机事故：抖音 UID 10366 不在链里，drop_quic 的 UDP443 持续把它的 QUIC 丢掉，表现成断网。本版给状态串加第 5 段豁免 UID 指纹 exempt_fp（vpn_uids 与 sni_exempt_uids 合并排序去重），名单一变立刻触发原子重建。一加 12 实测：重建后 uid-owner 13 条、10366 在列，UDP443 DROP 从 43 包归零且 15 秒不再增长，抖音 19 条连接正常。"
 }
