@@ -1,6 +1,6 @@
 {
-  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261215.zip",
-  "versionCode": 2026121501,
-  "changelog": "20261215|1. domain-rules 国内加速表：68 条国内大站显式走 default 明文上游，抖音/网易/淘宝/B站 DNS 稳定 10-90ms\n2. 删除 game.163.com 历史遗留 -address 42.186.160.148 硬编码（补丁式修复毒瘤，固定 IP 不在最近 CDN 节点时拖慢网易游戏登录）\n3. customize.sh 合并规则时自动剔除 game.163.com 的 -address 行，换机不再回流\n4. 配合 www.google.com 重测：重置 Wi-Fi 清 netd 缓存后返回 Google 真值 142.251.155.119\n5. 抖音直播链路验证：live.douyin.com 85ms / pull-flv-l1.douyincdn.com 43ms / www.douyin.com 11ms\n6. 网易游戏链路验证：game.163.com 12ms / reg.163.com 39ms / login.163.com 133ms",
-  "version": "20261215"
+  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261216.zip",
+  "versionCode": 2026121601,
+  "changelog": "20261216|1. VPN 可用性根因修复（源码级）：AGH_SNI 与 AGH_PRIV 两条链对全部注册 android.net.VpnService 的应用按 uid 精确放行，不再只有 hxtunnel 一个白名单\n2. 动态枚举：cmd package query-services 实时取全量 VpnService 包名 + /data/system/packages.list 映射 uid，30 秒文件缓存；新装任何 VPN 客户端自动纳入，不用再改名单\n3. 隧道接口直通：tun+/tap+/ppp+/utun+/wg+/ipsec+ 在 SNI 与隐私两条链全部 RETURN，VPN 隧道内流量不再被 QUIC DROP 或 NFQUEUE 解析，修掉“VPN 连上但里面没网”\n4. 修复守护双拉起的真根因：领取单实例改成 mkdir 原子锁 + 锁内记录 pid + 只清自己的锁 + 领号后硬清理重复守护；实测常驻守护从 2~5 个降到 1 个\n5. 动态枚举在守护精简 PATH 下的兜底：/system/bin/cmd 绝对路径，空结果不写缓存（避免一次瞬时失败把错误状态钉 30 秒）\n6. 隐私链 rl=3：规则指纹升级，升级后旧设备也会强制重建一次，不需要手动清状态文件\n7. 兼容性：所有改动都在 Adguardhome/scripts/ 源码内，config.prop 无需新增开关，privacy.conf 原样生效",
+  "version": "20261216"
 }
