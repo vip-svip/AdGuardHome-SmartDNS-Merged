@@ -1,6 +1,6 @@
 {
-  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261214.zip",
-  "versionCode": 2026121401,
-  "changelog": "- 修复：vpn_dns_sync.sh 只插不删导致 nameserver 里堆积死端口（一开代理就断网的根因），改为每次归一化只留当前端口\n- 修复：vpn_dns_sync.sh 不再回写 yaml 端口，消除「漂移→校正」振荡\n- 修复：flow 风格注入误命中 default-nameserver:，导致引导 DNS 指向 127.0.0.1 形成依赖环\n- 新增：dnsjson 干净通道（127.0.0.1:6055）纳入 service.sh 启动与 15s watchdog\n- 修复：dnsjson.log 曾被软链到 /dev/null，日志全哑\n- 上游分流：国内走明文三路（快），境外域名走 clean 组（doh.pub JSON，抗投毒）\n- 修复：升级时 domain-rules.conf 被旧备份整份覆盖，改为「用户规则保留 + 模板新增规则补齐」\n- 修复：servers.conf 缺 dnsjson 通道时自动补回",
-  "version": "20261214"
+  "zipUrl": "https://vip-svip.github.io/AdGuardHome-SmartDNS-Merged/AdGuardHome-SmartDNS-Merged-20261215.zip",
+  "versionCode": 2026121501,
+  "changelog": "20261215|1. domain-rules 国内加速表：68 条国内大站显式走 default 明文上游，抖音/网易/淘宝/B站 DNS 稳定 10-90ms\n2. 删除 game.163.com 历史遗留 -address 42.186.160.148 硬编码（补丁式修复毒瘤，固定 IP 不在最近 CDN 节点时拖慢网易游戏登录）\n3. customize.sh 合并规则时自动剔除 game.163.com 的 -address 行，换机不再回流\n4. 配合 www.google.com 重测：重置 Wi-Fi 清 netd 缓存后返回 Google 真值 142.251.155.119\n5. 抖音直播链路验证：live.douyin.com 85ms / pull-flv-l1.douyincdn.com 43ms / www.douyin.com 11ms\n6. 网易游戏链路验证：game.163.com 12ms / reg.163.com 39ms / login.163.com 133ms",
+  "version": "20261215"
 }
