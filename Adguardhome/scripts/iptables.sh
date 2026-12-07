@@ -375,6 +375,19 @@ sni_exempt_uids() {
     done | sort -u | tr '\n' ' '
 }
 
+# 链里插了哪些 --uid-owner RETURN，只取决于这个集合（vpn_uids ∪ sni_exempt_uids）。
+# 所以状态串必须带上它：否则改了 config.prop 的 sni_exempt_apps / vpn_apps 之后
+# 状态串一字不变，sni_sync 判定「无需变更」，旧链里那批 UID 会一直留着、
+# 新加的 App 永远进不去（真机事故：抖音 10366 缺席，链里躺着 12-01 那批 VPN UID，
+# 抖音 QUIC 一直被 DROP，表现成断网）。
+exempt_fp() {
+    for _p in $VPN_PKGS_DEFAULT $vpn_apps $sni_exempt_apps; do
+        _u=$(pkg_uid "$_p")
+        case "$_u" in ''|*[!0-9]*) continue ;; esac
+        printf '%s\n' "$_u"
+    done 2>/dev/null | sort -n | uniq | tr '\n' ','
+}
+
 # 同一条状态日志只写一次，避免 5 秒一条刷屏
 VPN_LOG_STATE=""
 log_vpn() {
@@ -718,7 +731,8 @@ sni_ports_effective() {
 }
 
 sni_want() {
-    # 想要的状态串："0" 或 "1|queue|ports"
+    # 想要的状态串："0" 或 "1|queue|ports|drop_quic|exempt_fp"
+    # 第 5 段是豁免 UID 指纹，让「配置改了豁免名单」也算状态变化并触发重建。
     _e="$(sni_yaml_val enabled)"
     if [ "$_e" != "true" ]; then
         echo "0"
@@ -728,7 +742,7 @@ sni_want() {
     [ -n "$_q" ] || _q=7
     _p="$(sni_ports_effective)"
     _dq="$(sni_yaml_val drop_quic)"
-    echo "1|$_q|$_p|$_dq"
+    echo "1|$_q|$_p|$_dq|$(exempt_fp)"
 }
 
 sni_chain_down() {
